@@ -192,10 +192,10 @@ def test_weekly_review_aggregates_journal_alerts_and_gate_history(tmp_path) -> N
     ]
     paths.alerts.write_text("".join(json.dumps({**a, "message": "m", "signal_date": None}) + "\n" for a in alerts))
     pd.DataFrame([
-        {"checked_at": "2026-11-03T22:00:00+00:00", "as_of": "2026-11-03", "status": "OK", "blocked": False},
-        {"checked_at": "2026-11-04T22:00:00+00:00", "as_of": "2026-11-04", "status": "ERROR", "blocked": True},
-        {"checked_at": "2026-11-05T22:00:00+00:00", "as_of": "2026-11-05", "status": "OK", "blocked": False},
-        {"checked_at": "2026-11-05T23:00:00+00:00", "as_of": "2026-11-05", "status": "OK", "blocked": False},
+        {"checked_at": "2026-11-03T22:00:00+00:00", "as_of": "2026-11-03", "status": "OK", "blocked": False, "warnings": 0},
+        {"checked_at": "2026-11-04T22:00:00+00:00", "as_of": "2026-11-04", "status": "ERROR", "blocked": True, "warnings": 2},
+        {"checked_at": "2026-11-05T22:00:00+00:00", "as_of": "2026-11-05", "status": "WARNING", "blocked": False, "warnings": 1},
+        {"checked_at": "2026-11-05T23:00:00+00:00", "as_of": "2026-11-05", "status": "OK", "blocked": False, "warnings": 0},
     ]).to_csv(paths.gate_history, index=False)
 
     r = build_weekly_review(paths, "2026-11-06")
@@ -207,25 +207,29 @@ def test_weekly_review_aggregates_journal_alerts_and_gate_history(tmp_path) -> N
     assert r["max_drawdown"] == pytest.approx(-0.0198)
     assert (r["drawdown_halts"], r["reconciliation_mismatches"], r["adv_clips"], r["forced_runs"]) == (1, 1, 3, 1)
     assert r["alerts_by_kind"] == {"data_gate_blocked": 1, "drawdown_halt": 1}
-    assert (r["gate_checks"], r["gate_blocked"], r["gate_block_rate"]) == (4, 1, 0.25)
+    assert (r["gate_checks"], r["gate_blocked"], r["gate_warnings"], r["gate_block_rate"]) == (4, 1, 2, 0.25)
 
     path, _ = write_weekly_review(paths, "2026-11-06")
     text = path.read_text()
-    assert path.name == "weekly-2026-W45.md" and "| Data gate checks / blocked | 4 / 1 (25%) |" in text
+    assert path.name == "weekly-2026-W45.md" and "| Data gate checks / blocked / with warnings | 4 / 1 / 2 (25%) |" in text
     assert json.loads(path.with_suffix(".json").read_text())["pnl"] == pytest.approx(-1_000.0)
 
 
 def test_weekly_review_of_empty_week_and_gate_history_recording(tmp_path) -> None:
     paths = PaperOpsPaths(tmp_path / "paper")
     r = build_weekly_review(paths, "2026-11-06")
-    assert r["runs"] == 0 and r["pnl"] is None and r["gate_block_rate"] is None
+    assert r["runs"] == 0 and r["pnl"] is None and r["gate_block_rate"] is None and r["gate_warnings"] == 0
     gate = {"checked_at": "2026-11-04T22:00:00+00:00", "as_of": "2026-11-04", "status": "ERROR",
             "blocked": True, "errors": ["stale"]}
     with pytest.raises(PaperRunBlocked):
         enforce_data_gate(paths, gate, log=None)
     enforce_data_gate(paths, {**gate, "checked_at": "2026-11-05T22:00:00+00:00", "status": "OK",
-                              "blocked": False, "errors": []})
+                              "blocked": False, "errors": [], "warnings": []})
+    enforce_data_gate(paths, {**gate, "checked_at": "2026-11-06T22:00:00+00:00", "status": "WARNING",
+                              "blocked": False, "errors": [],
+                              "warnings": ["membership: last snapshot is stale"]})
     history = pd.read_csv(paths.gate_history)
-    assert list(history["blocked"]) == [True, False]
+    assert list(history["blocked"]) == [True, False, False]
+    assert list(history["warnings"]) == [0, 0, 1]
     r = build_weekly_review(paths, "2026-11-06")
-    assert (r["gate_checks"], r["gate_blocked"]) == (2, 1)
+    assert (r["gate_checks"], r["gate_blocked"], r["gate_warnings"]) == (3, 1, 1)

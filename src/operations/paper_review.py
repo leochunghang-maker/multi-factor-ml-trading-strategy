@@ -82,6 +82,11 @@ def build_weekly_review(paths=None, week_of=None) -> dict[str, Any]:
         gates = gates[(gdates >= start) & (gdates <= end)]
     gate_checks = int(len(gates))
     gate_blocked = int(gates["blocked"].map(_truthy).sum()) if gate_checks else 0
+    if gate_checks and "warnings" in gates.columns:
+        warning_counts = pd.to_numeric(gates["warnings"], errors="coerce").fillna(0)
+        gate_warnings = int((warning_counts > 0).sum())
+    else:
+        gate_warnings = 0
 
     from src.operations.paper_tracking import TRACKING_COLUMNS, tracking_path, weekly_tracking
 
@@ -114,6 +119,7 @@ def build_weekly_review(paths=None, week_of=None) -> dict[str, Any]:
         "alerts_by_kind": dict(sorted(by_kind.items())),
         "gate_checks": gate_checks,
         "gate_blocked": gate_blocked,
+        "gate_warnings": gate_warnings,
         "gate_block_rate": (gate_blocked / gate_checks) if gate_checks else None,
         "alerts": alerts[-20:],
         "tracking": tracking,
@@ -149,7 +155,7 @@ def render_weekly_review(r: dict[str, Any]) -> str:
         f"| Reconciliation mismatches | {r['reconciliation_mismatches']} |",
         f"| ADV clips (weights + orders) | {r['adv_clips']} |",
         f"| Forced reruns | {r['forced_runs']} |",
-        f"| Data gate checks / blocked | {r['gate_checks']} / {r['gate_blocked']} ({rate}) |",
+        f"| Data gate checks / blocked / with warnings | {r['gate_checks']} / {r['gate_blocked']} / {r['gate_warnings']} ({rate}) |",
         f"| Alerts | {r['alerts_total']} |",
         "",
         "## Alerts by kind",

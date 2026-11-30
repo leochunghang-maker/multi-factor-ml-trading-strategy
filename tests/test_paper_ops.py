@@ -230,6 +230,9 @@ def _write_data(root: Path, end: str) -> None:
     prices.to_csv(data / "price_data.csv")
     pd.DataFrame(1e6, index=dates, columns=["AAA", "BBB"]).to_csv(data / "volume_data.csv")
     prices[["AAA"]].rename(columns={"AAA": "SPY"}).to_csv(data / "benchmark_prices.csv")
+    # GATE_CONFIG lists no manifest files; a present empty manifest keeps the
+    # missing-file WARNING off the clean-path assertions.
+    (data / "data_manifest.json").write_text(json.dumps({"files": {}}) + chr(10))
 
 
 GATE_CONFIG = {"data_checks": {"manifest_files": [], "manifest_path": "data/data_manifest.json"}}
@@ -259,6 +262,36 @@ def test_paper_gate_passes_fresh_data(tmp_path) -> None:
     paths = PaperOpsPaths(tmp_path / "paper")
     enforce_data_gate(paths, gate)
     assert paper_health_findings(paths) == []
+    history = pd.read_csv(paths.gate_history)
+    assert int(history.iloc[-1]["warnings"]) == 0
+
+
+def test_paper_gate_warnings_show_in_status_but_do_not_block(tmp_path) -> None:
+    _write_data(tmp_path, "2026-11-06")
+    pd.DataFrame({"date": ["2026-09-30", "2026-09-30"], "ticker": ["AAA", "BBB"]}).to_csv(
+        tmp_path / "data" / "universe_sp500_membership.csv", index=False
+    )
+    gate = paper_data_gate(as_of="2026-11-09", config=GATE_CONFIG, root=tmp_path)
+    assert not gate["blocked"], gate["errors"]
+    assert gate["warnings"] and any("last snapshot is 2026-09-30" in w for w in gate["warnings"])
+    paths = PaperOpsPaths(tmp_path / "paper")
+    enforce_data_gate(paths, gate)
+    findings = paper_health_findings(paths)
+    assert ("WARNING", "paper_data_gate") in [(s, c) for s, c, _ in findings]
+    assert "passed with 1 data-check warning" in findings[0][2]
+    assert read_alerts(paths) == []
+    status = build_paper_status(paths)
+    assert status["overall_status"] == "WARNING"
+    assert "data-check warning" in paths.status_md.read_text()
+    history = pd.read_csv(paths.gate_history)
+    assert int(history.iloc[-1]["warnings"]) == len(gate["warnings"])
+    pd.DataFrame({"date": ["2026-10-31", "2026-10-31"], "ticker": ["AAA", "BBB"]}).to_csv(
+        tmp_path / "data" / "universe_sp500_membership.csv", index=False
+    )
+    enforce_data_gate(paths, paper_data_gate(as_of="2026-11-09", config=GATE_CONFIG, root=tmp_path))
+    assert paper_health_findings(paths) == []
+    assert build_paper_status(paths)["overall_status"] == "OK"
+    assert read_alerts(paths) == []
 
 
 # ------------------------------------------------------------- excluded symbols

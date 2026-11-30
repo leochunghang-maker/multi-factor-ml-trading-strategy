@@ -16,8 +16,8 @@ Layout (``results/paper/``, gitignored operator-local state)::
     ledger.csv                   one row per signal date (upserted, never duplicated)
     journal.csv / journal.md     concise daily journal (upserted / re-rendered)
     latest_reconciliation.json   pre-run reconciliation result (read by health)
-    last_gate.json               last pre-run data gate result (read by health)
-    gate_history.csv             one row per pre-run data gate decision (weekly review)
+    last_gate.json               last pre-run data gate result (read by health; blocks and warnings)
+    gate_history.csv             one row per pre-run data gate decision, including warning counts (weekly review)
     reviews/weekly-<YYYY>-W<ww>.md/.json   weekly review (src/operations/paper_review.py)
     tracking.csv                 paper vs frictionless target-weight backtest, one row per
                                  interval between runs (src/operations/paper_tracking.py)
@@ -394,13 +394,21 @@ def enforce_data_gate(
     _refresh_status(paths)
 
 
-GATE_HISTORY_COLUMNS = ["checked_at", "as_of", "status", "blocked", "errors", "run_id"]
+GATE_HISTORY_COLUMNS = ["checked_at", "as_of", "status", "blocked", "errors", "warnings", "run_id"]
+
+
+def _gate_warning_list(gate: dict[str, Any]) -> list[str]:
+    raw = gate.get("warnings") or []
+    if isinstance(raw, list):
+        return [str(item) for item in raw if str(item).strip()]
+    return []
 
 
 def _append_gate_history(paths: PaperOpsPaths, gate: dict[str, Any], run_id: str | None) -> None:
     row = {
         "checked_at": gate.get("checked_at") or _now(), "as_of": gate.get("as_of"), "status": gate.get("status"),
-        "blocked": bool(gate.get("blocked")), "errors": len(gate.get("errors") or []), "run_id": run_id,
+        "blocked": bool(gate.get("blocked")), "errors": len(gate.get("errors") or []),
+        "warnings": len(_gate_warning_list(gate)), "run_id": run_id,
     }
     frame = read_csv_safe(paths.gate_history, GATE_HISTORY_COLUMNS)
     frame = pd.concat([frame, pd.DataFrame([row])], ignore_index=True)
@@ -663,7 +671,7 @@ def run_paper_day(
 
 
 def paper_health_findings(paths: PaperOpsPaths | None = None) -> list[tuple[str, str, str]]:
-    """(severity, check, message) tuples for health: reconciliation ERROR, gate block, ledger dupes."""
+    """(severity, check, message) for health: reconciliation ERROR, gate block or warnings, ledger dupes."""
     paths = paths or PaperOpsPaths.default()
     findings: list[tuple[str, str, str]] = []
     if paths.reconciliation.exists():
@@ -684,6 +692,12 @@ def paper_health_findings(paths: PaperOpsPaths | None = None) -> list[tuple[str,
             findings.append(("WARNING", "paper_data_gate",
                              f"Last paper run (as of {gate.get('as_of')}) was blocked by data checks: "
                              + "; ".join(gate.get("errors", [])[:3])))
+        else:
+            warnings = _gate_warning_list(gate)
+            if warnings:
+                findings.append(("WARNING", "paper_data_gate",
+                                 f"Last paper run (as of {gate.get('as_of')}) passed with "
+                                 f"{len(warnings)} data-check warning(s): " + "; ".join(warnings[:3])))
     ledger = read_csv_safe(paths.ledger, LEDGER_COLUMNS)
     if not ledger.empty and ledger["signal_date"].duplicated().any():
         dupes = sorted(ledger.loc[ledger["signal_date"].duplicated(), "signal_date"].astype(str).unique())

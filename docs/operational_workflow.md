@@ -35,7 +35,10 @@ The workflow performs:
    and later month-end S&P 500 snapshots are appended; a constituents fetch failure keeps the last
    good paper (or research) copy. The checked-in research membership file is not modified.
 2. pre-run data gate on `data/paper/` (staleness in NYSE trading days, a partial intraday bar dated
-   after the last closed session, and any other data ERROR block the run; exit code 2),
+   after the last closed session, and any other data ERROR block the run; exit code 2). WARNINGs
+   such as a stale paper-local membership snapshot do not block; they are recorded in
+   `gate_history.csv`, shown by `make paper-status` and `make health`, and counted in the weekly
+   review,
 3. idempotency check (a completed signal date is skipped; `--force` replaces the latest run),
 4. feature generation (factor files and ML dataset written to `data/paper/`),
 5. signal generation (from the gated paper prices and paper ML dataset; the saved Random Forest in
@@ -50,7 +53,8 @@ The workflow performs:
 
 Alerts (gate blocked, reconciliation mismatch, drawdown halt, out-of-order run) are written to
 `results/paper/alerts.jsonl` and the event log only; `make paper-status` shows them with the latest
-run in `results/paper/status.md`. Back up the account with `make paper-backup` and restore with
+run in `results/paper/status.md`. Non-blocking data-check warnings stay on the last gate and in
+status/health; they are not appended to `alerts.jsonl` every day. Back up the account with `make paper-backup` and restore with
 `python scripts/paper_backup.py restore FILE` (refuses to overwrite without `--force`).
 
 Paper-run state under `results/paper/` and paper data under `data/paper/` are local and
