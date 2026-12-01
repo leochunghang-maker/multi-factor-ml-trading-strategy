@@ -12,6 +12,8 @@ Alert kinds:
 - ``drawdown_halt``            (WARNING) drawdown breached the halt threshold;
                                          the rebalance was skipped (book frozen).
 - ``run_blocked``              (WARNING) e.g. out-of-order signal date.
+- ``run_failed``               (ERROR)   a workflow step failed (refresh, features,
+                                         signals, or simulated execution); no new run.
 - ``tracking_breach``          (WARNING/ERROR) paper vs frictionless backtest gap
                                          beyond the fixed thresholds (paper_tracking).
 """
@@ -28,6 +30,7 @@ ALERT_KINDS = {
     "reconciliation_mismatch": "ERROR",
     "drawdown_halt": "WARNING",
     "run_blocked": "WARNING",
+    "run_failed": "ERROR",
     "tracking_breach": "WARNING",
 }
 

@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-01. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-02. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -178,6 +178,14 @@ trading is local and simulated only. There is no live-money execution path.
   active status/health findings (and clear once the next gate is clean), `gate_history.csv` records
   the warning count, and the weekly review reports how many checks had warnings. Warning-only
   gates are not written to `alerts.jsonl`. Research numbers are unaffected.
+- **Failed paper-run steps are visible to the operator:** a data refresh that keeps the last good
+  snapshot, or a later feature/signal/execution failure, used to write only
+  `results/paper/latest_run.md` and exit 1. `make paper-status`, health and the weekly review could
+  still look OK because they read the last successful gate and journal. The failure is now recorded
+  in `last_failure.json`, raised as a `run_failed` alert, and shown as an active ERROR until a later
+  workflow completes (or skips an already-completed date after a passing gate). A subsequent
+  successful refresh clears only a previous refresh failure, so a later-step failure is not hidden.
+  Research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 

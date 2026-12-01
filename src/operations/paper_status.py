@@ -76,6 +76,7 @@ def build_paper_status(paths=None, recent_alerts: int = 10, journal_rows: int = 
         "first_run": runs[0] if runs else None,
         "latest_run": latest,
         "last_gate": _read_json(paths.gate),
+        "last_failure": _read_json(paths.failure),
         "last_reconciliation": _read_json(paths.reconciliation),
         "latest_tracking": _latest_tracking(paths),
         "active_alerts": active,
@@ -106,6 +107,12 @@ def render_paper_status(status: dict[str, Any]) -> str:
         )
     else:
         lines.append("- Last data gate: none recorded")
+    failure = status.get("last_failure")
+    if failure and not failure.get("cleared"):
+        lines.append(
+            f"- Last workflow failure: {failure.get('step')} at {failure.get('failed_at')}: "
+            f"{failure.get('message')}"
+        )
     latest = status.get("latest_run")
     if latest:
         lines.append(

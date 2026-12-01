@@ -17,6 +17,7 @@ Layout (``results/paper/``, gitignored operator-local state)::
     journal.csv / journal.md     concise daily journal (upserted / re-rendered)
     latest_reconciliation.json   pre-run reconciliation result (read by health)
     last_gate.json               last pre-run data gate result (read by health; blocks and warnings)
+    last_failure.json            last unexpected workflow failure (read by health; cleared after a later success)
     gate_history.csv             one row per pre-run data gate decision, including warning counts (weekly review)
     reviews/weekly-<YYYY>-W<ww>.md/.json   weekly review (src/operations/paper_review.py)
     tracking.csv                 paper vs frictionless target-weight backtest, one row per
@@ -103,6 +104,10 @@ class PaperOpsPaths:
     @property
     def gate(self) -> Path:
         return self.root / "last_gate.json"
+
+    @property
+    def failure(self) -> Path:
+        return self.root / "last_failure.json"
 
     @property
     def gate_history(self) -> Path:
@@ -660,6 +665,7 @@ def run_paper_day(
     )
     write_text_atomic(paths.journal_md, render_journal_markdown(journal))
     _check_tracking(paths, day, run_id, log)
+    clear_workflow_failure(paths)
     _refresh_status(paths)
     log(f"Paper run for signal date {day} {'replaced' if action == 'replace' else 'completed'}: "
         f"{paths.run_dir(day)} (reconciliation {recon_status})")
@@ -670,10 +676,84 @@ def run_paper_day(
 # ----------------------------------------------------------------------- health
 
 
+def record_workflow_failure(
+    paths: PaperOpsPaths | None = None,
+    *,
+    step: str,
+    message: str,
+    run_id: str | None = None,
+    log: Callable[[str], None] | None = print,
+) -> dict[str, Any]:
+    """Record an unexpected paper-workflow failure for status, health and alerts.
+
+    Data-gate blocks and lock/out-of-order refusals have their own alerts and are
+    not recorded here. The finding stays active until ``clear_workflow_failure``.
+    """
+    paths = paths or PaperOpsPaths.default()
+    payload = {
+        "failed_at": _now(),
+        "step": step,
+        "message": str(message),
+        "run_id": run_id,
+        "cleared": False,
+    }
+    write_json_atomic(paths.failure, payload)
+    raise_alert(
+        paths,
+        "run_failed",
+        f"{step} failed: {message}",
+        run_id=run_id,
+        log=log,
+        details={"step": step},
+    )
+    _refresh_status(paths)
+    return payload
+
+
+def clear_workflow_failure(
+    paths: PaperOpsPaths | None = None,
+    *,
+    step: str | None = None,
+) -> None:
+    """Mark the recorded workflow failure as cleared, if one is active.
+
+    If ``step`` is given, only a failure of that step is cleared, so a later
+    successful refresh does not hide a still-relevant later-step failure.
+    """
+    paths = paths or PaperOpsPaths.default()
+    if not paths.failure.exists() or paths.failure.stat().st_size == 0:
+        return
+    try:
+        payload = json.loads(paths.failure.read_text())
+    except (OSError, json.JSONDecodeError):
+        return
+    if payload.get("cleared"):
+        return
+    if step is not None and str(payload.get("step") or "") != step:
+        return
+    payload["cleared"] = True
+    payload["cleared_at"] = _now()
+    write_json_atomic(paths.failure, payload)
+
+
 def paper_health_findings(paths: PaperOpsPaths | None = None) -> list[tuple[str, str, str]]:
-    """(severity, check, message) for health: reconciliation ERROR, gate block or warnings, ledger dupes."""
+    """(severity, check, message) for health: run failure, reconciliation ERROR, gate block or warnings, ledger dupes."""
     paths = paths or PaperOpsPaths.default()
     findings: list[tuple[str, str, str]] = []
+    if paths.failure.exists() and paths.failure.stat().st_size > 0:
+        try:
+            failure = json.loads(paths.failure.read_text())
+        except (OSError, json.JSONDecodeError):
+            failure = {}
+        if failure and not failure.get("cleared"):
+            step = failure.get("step") or "Paper workflow"
+            when = failure.get("failed_at") or "unknown time"
+            message = failure.get("message") or "unknown error"
+            findings.append((
+                "ERROR",
+                "paper_run_failed",
+                f"{step} failed at {when}: {message}",
+            ))
     if paths.reconciliation.exists():
         recon = json.loads(paths.reconciliation.read_text())
         if recon.get("status") == "MISMATCH":

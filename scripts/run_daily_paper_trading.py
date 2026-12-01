@@ -31,9 +31,11 @@ from src.operations.metadata import create_run_metadata, set_deterministic_seed
 from src.operations.paper_ops import (
     PaperOpsPaths,
     PaperRunBlocked,
+    clear_workflow_failure,
     enforce_data_gate,
     paper_data_gate,
     plan_run,
+    record_workflow_failure,
     run_paper_day,
 )
 from src.operations.paper_alerts import raise_alert
@@ -140,7 +142,29 @@ def write_failure_status(message: str) -> None:
     save_paper_trading_status_report(snapshot, [], [message], [])
 
 
-def run_step(results: list[StepResult], index: int, name: str, action) -> object:
+def record_step_failure(paths: PaperOpsPaths, step: str, exc: BaseException, run_id: str | None = None) -> None:
+    """Surface a failed step in status/health/alerts; never mask the original error."""
+    try:
+        record_workflow_failure(
+            paths,
+            step=step,
+            message=str(exc),
+            run_id=run_id,
+            log=lambda line: print(f"   {line}"),
+        )
+    except Exception as rec_exc:  # pragma: no cover - defensive
+        print(f"   warning: could not record workflow failure: {rec_exc}")
+
+
+def run_step(
+    results: list[StepResult],
+    index: int,
+    name: str,
+    action,
+    *,
+    paths: PaperOpsPaths | None = None,
+    run_id: str | None = None,
+) -> object:
     print_step(index, name)
     try:
         output = action()
@@ -150,6 +174,8 @@ def run_step(results: list[StepResult], index: int, name: str, action) -> object
     except Exception as exc:
         results.append(StepResult(name, False, str(exc)))
         write_failure_status(f"{name} failed: {exc}")
+        if paths is not None:
+            record_step_failure(paths, name, exc, run_id=run_id)
         log_event("step_failed", f"{name} failed: {exc}", level="ERROR", step=name)
         print(f"   failed: {exc}")
         raise
@@ -177,7 +203,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--as-of",
         default=None,
-        help="Date used by the data-freshness gate (default: today). Staleness is an ERROR on this path.",
+        help="Date used by the data-freshness gate (default: the last closed NYSE session). Staleness is an ERROR on this path.",
     )
     parser.add_argument(
         "--no-lock",
@@ -252,7 +278,11 @@ def run_workflow(args: argparse.Namespace) -> int:
         results.append(StepResult("Data refresh", True, "skipped by operator"))
         log_event("step_skipped", "Data refresh skipped by operator.", run_id=run_id, step="Data refresh")
     else:
-        prices = run_step(results, 1, "Data refresh", lambda: refresh_price_data(data_paths))
+        prices = run_step(
+            results, 1, "Data refresh", lambda: refresh_price_data(data_paths),
+            paths=paths, run_id=run_id,
+        )
+        clear_workflow_failure(paths, step="Data refresh")
         latest_date = prices.dropna(how="all").index.max()
         print(f"   latest price date: {latest_date.date()}")
         log_event("step_completed", "Data refresh completed.", run_id=run_id, latest_price_date=str(latest_date.date()))
@@ -282,18 +312,27 @@ def run_workflow(args: argparse.Namespace) -> int:
             f"({paths.run_dir(price_date)}); skipping. Use --force to replace it."
         )
         print(f"   {message}")
+        clear_workflow_failure(paths)
+        write_paper_status(paths)
         log_event("paper_run_skipped", message, run_id=run_id, signal_date=str(price_date.date()))
         return 0
     print(f"   ok: {action} for signal date {price_date.date()}")
 
-    run_step(results, 4, "Feature generation", lambda: generate_features(data_paths))
+    run_step(
+        results, 4, "Feature generation", lambda: generate_features(data_paths),
+        paths=paths, run_id=run_id,
+    )
     signals = run_step(
         results, 5, "Signal generation",
         lambda: generate_live_signals(prices=local_prices, dataset_path=data_paths.ml_dataset, data_paths=data_paths),
+        paths=paths, run_id=run_id,
     )
     print(f"   generated signals: {len(signals)} rows")
 
-    signal_warnings = run_step(results, 6, "Portfolio constraint and signal safety checks", validate_signal_file)
+    signal_warnings = run_step(
+        results, 6, "Portfolio constraint and signal safety checks", validate_signal_file,
+        paths=paths, run_id=run_id,
+    )
     for warning in signal_warnings:
         print(f"   warning: {warning}")
 
@@ -318,6 +357,7 @@ def run_workflow(args: argparse.Namespace) -> int:
     except Exception as exc:
         results.append(StepResult("Simulated broker execution", False, str(exc)))
         write_failure_status(f"Simulated broker execution failed: {exc}")
+        record_step_failure(paths, "Simulated broker execution", exc, run_id=run_id)
         log_event("step_failed", f"Simulated broker execution failed: {exc}", level="ERROR", run_id=run_id)
         print(f"   failed (simulation state restored): {exc}")
         raise
@@ -331,7 +371,10 @@ def run_workflow(args: argparse.Namespace) -> int:
               run_id=run_id, signal_date=outcome["signal_date"], run_dir=outcome["run_dir"],
               reconciliation_status=outcome["reconciliation_status"])
 
-    report = run_step(results, 8, "Risk report generation", generate_summary_report)
+    report = run_step(
+        results, 8, "Risk report generation", generate_summary_report,
+        paths=paths, run_id=run_id,
+    )
     print(f"   report rows: {len(report)}")
 
     print_step(9, "Dashboard/report update")

@@ -149,6 +149,9 @@ def test_paper_daily_failure_still_writes_status_and_releases_lock(tmp_path) -> 
                           backup_sources=["results/paper/"], log=lambda _: None)
     assert out["exit_code"] == 1 and paths.status_md.exists()
     assert not Path(_settings(tmp_path)["lock_path"]).exists()
+    assert paths.status_md.read_text().count("**ERROR**") >= 1
+    assert "Last workflow failure: Paper run" in paths.status_md.read_text()
+    assert [a["kind"] for a in read_alerts(paths)] == ["run_failed"]
 
 
 def test_prune_only_touches_daily_archives(tmp_path) -> None:

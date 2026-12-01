@@ -51,9 +51,12 @@ The workflow performs:
 8. risk report generation,
 9. dashboard/report update and system health status update (reconciliation mismatches are ERROR).
 
-Alerts (gate blocked, reconciliation mismatch, drawdown halt, out-of-order run) are written to
+Alerts (gate blocked, reconciliation mismatch, drawdown halt, out-of-order run, failed workflow
+step) are written to
 `results/paper/alerts.jsonl` and the event log only; `make paper-status` shows them with the latest
-run in `results/paper/status.md`. Non-blocking data-check warnings stay on the last gate and in
+run in `results/paper/status.md`. A failed data refresh (the last good snapshot is kept) or a later
+step failure is an active ERROR until a subsequent workflow completes or skips an already-completed
+date after a passing gate. Non-blocking data-check warnings stay on the last gate and in
 status/health; they are not appended to `alerts.jsonl` every day. Back up the account with `make paper-backup` and restore with
 `python scripts/paper_backup.py restore FILE` (refuses to overwrite without `--force`).
 

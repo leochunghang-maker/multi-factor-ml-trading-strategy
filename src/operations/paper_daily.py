@@ -76,6 +76,12 @@ def run_paper_daily(
         except Exception as exc:  # keep going: status/backup still useful
             log(f"paper run failed: {exc}")
             code = 1
+            try:
+                from src.operations.paper_ops import record_workflow_failure
+
+                record_workflow_failure(paths, step="Paper run", message=str(exc), log=log)
+            except Exception as rec_exc:  # pragma: no cover - defensive
+                log(f"warning: could not record workflow failure: {rec_exc}")
         result["exit_code"] = code
 
         log("== status ==")

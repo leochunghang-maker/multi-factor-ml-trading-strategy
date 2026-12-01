@@ -17,12 +17,14 @@ from src.operations.paper_ops import (
     PaperOpsPaths,
     PaperRunBlocked,
     SimulationFiles,
+    clear_workflow_failure,
     compare_states,
     enforce_data_gate,
     paper_data_gate,
     paper_health_findings,
     plan_run,
     reconcile_start,
+    record_workflow_failure,
     replay_fills,
     run_paper_day,
 )
@@ -410,3 +412,46 @@ def test_tracking_breach_raises_alert_and_shows_in_status(env) -> None:
     status = build_paper_status(paths)
     assert status["overall_status"] == "WARNING"
     assert any(a["check"] == "tracking_weights" for a in status["active_alerts"])
+
+
+# ---------------------------------------------------------- workflow failures
+
+
+def test_workflow_failure_is_an_active_error_until_a_clean_run(env) -> None:
+    paths, fake = env
+    record_workflow_failure(
+        paths, step="Data refresh", message="yahoo timed out; the previous paper snapshot was left unchanged",
+        run_id="abc123", log=None,
+    )
+    findings = paper_health_findings(paths)
+    assert ("ERROR", "paper_run_failed") in [(s, c) for s, c, _ in findings]
+    assert "Data refresh failed" in findings[0][2]
+    alerts = read_alerts(paths)
+    assert len(alerts) == 1 and alerts[0]["kind"] == "run_failed" and alerts[0]["severity"] == "ERROR"
+    status = build_paper_status(paths)
+    assert status["overall_status"] == "ERROR"
+    assert status["last_failure"]["cleared"] is False
+    assert "Last workflow failure: Data refresh" in paths.status_md.read_text()
+
+    clear_workflow_failure(paths, step="Feature generation")
+    assert paper_health_findings(paths)[0][1] == "paper_run_failed"
+
+    out = _run(paths, fake, "2026-11-02")
+    assert out["status"] == "COMPLETED"
+    failure = json.loads(paths.failure.read_text())
+    assert failure["cleared"] is True and "cleared_at" in failure
+    assert paper_health_findings(paths) == []
+    status = build_paper_status(paths)
+    assert status["overall_status"] == "OK"
+    assert "Last workflow failure" not in paths.status_md.read_text()
+    # The historical alert stays in alerts.jsonl after the finding clears.
+    assert [a["kind"] for a in read_alerts(paths)] == ["run_failed"]
+
+
+def test_successful_refresh_clears_only_a_matching_refresh_failure(tmp_path) -> None:
+    paths = PaperOpsPaths(tmp_path / "paper")
+    record_workflow_failure(paths, step="Feature generation", message="broken features", log=None)
+    clear_workflow_failure(paths, step="Data refresh")
+    assert json.loads(paths.failure.read_text())["cleared"] is False
+    clear_workflow_failure(paths, step="Feature generation")
+    assert json.loads(paths.failure.read_text())["cleared"] is True
