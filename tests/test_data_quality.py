@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -194,3 +195,60 @@ def test_checked_in_membership_is_fresh_for_the_research_snapshot() -> None:
 
     assert check_membership_freshness(UNIVERSE_MEMBERSHIP_PATH, "2026-10-30", S) == []
 
+def test_history_revisions_ignore_tiny_changes_and_flag_restatements() -> None:
+    from src.data.quality import check_history_revisions
+
+    idx = pd.bdate_range("2026-11-02", periods=5)
+    old = pd.DataFrame(
+        {"AAA": [100.0, 101.0, 102.0, 103.0, 104.0], "BBB": [50.0, 51.0, 52.0, 53.0, 54.0]},
+        index=idx,
+    )
+    tiny = old.copy()
+    tiny.loc[idx[1], "AAA"] = 101.0 * 1.001  # 10 bps, below the 50 bp threshold
+    assert check_history_revisions({"price_data": tiny}, {"price_data": old}, S) == []
+
+    restated = old.copy()
+    restated.loc[idx[2], "AAA"] = 102.0 * 0.99  # -100 bps
+    found = check_history_revisions(
+        {"price_data": restated, "benchmark_prices": None},
+        {"price_data": old, "benchmark_prices": None},
+        S,
+    )
+    assert len(found) == 1
+    assert found[0].check == "history_revision" and found[0].severity == "WARNING"
+    assert found[0].file == "price_data"
+    assert "AAA 2026-11-04" in found[0].message and "1 already-held" in found[0].message
+    assert check_history_revisions({"price_data": old}, {"price_data": None}, S) == []
+    assert check_history_revisions({"price_data": old}, {"price_data": pd.DataFrame()}, S) == []
+
+
+def test_stored_history_revisions_replay_and_stale_hash(tmp_path) -> None:
+    from src.data.paths import DataPaths
+    from src.data.quality import (
+        build_history_revision_report,
+        check_stored_history_revisions,
+        history_revisions_path,
+        write_history_revision_report,
+    )
+
+    paths = DataPaths(str(tmp_path / "paper"), "paper")
+    Path(paths.root).mkdir(parents=True)
+    idx = pd.bdate_range("2026-11-02", periods=3)
+    old = pd.DataFrame({"AAA": [100.0, 101.0, 102.0]}, index=idx)
+    new = old.copy()
+    new.loc[idx[1], "AAA"] = 101.0 * 0.99
+    new.to_csv(paths.price_data)
+    report = build_history_revision_report(
+        {"price_data": new}, {"price_data": old}, {"price_data": paths.price_data}, S,
+    )
+    write_history_revision_report(history_revisions_path(paths), report)
+    found = check_stored_history_revisions(paths, S)
+    assert len(found) == 1 and found[0].check == "history_revision" and found[0].severity == "WARNING"
+
+    research = DataPaths(str(tmp_path / "paper"), "research")
+    assert check_stored_history_revisions(research, S) == []
+
+    new.loc[idx[0], "AAA"] = 200.0
+    new.to_csv(paths.price_data)
+    stale = check_stored_history_revisions(paths, S)
+    assert len(stale) == 1 and stale[0].severity == "INFO" and "stale" in stale[0].message

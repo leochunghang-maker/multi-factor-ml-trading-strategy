@@ -36,7 +36,8 @@ The workflow performs:
    good paper (or research) copy. The checked-in research membership file is not modified.
 2. pre-run data gate on `data/paper/` (staleness in NYSE trading days, a partial intraday bar dated
    after the last closed session, and any other data ERROR block the run; exit code 2). WARNINGs
-   such as a stale paper-local membership snapshot do not block; they are recorded in
+   such as a stale paper-local membership snapshot or restated Yahoo history
+   (`data/paper/history_revisions.json`, 0.5% threshold) do not block; they are recorded in
    `gate_history.csv`, shown by `make paper-status` and `make health`, and counted in the weekly
    review,
 3. idempotency check (a completed signal date is skipped; `--force` replaces the latest run),

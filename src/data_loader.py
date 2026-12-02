@@ -400,6 +400,43 @@ def _validate_paper_refresh(staging: DataPaths, previous: DataPaths, end: str) -
                 )
 
 
+def _load_revision_panels(paths: DataPaths) -> dict[str, pd.DataFrame | None]:
+    frames: dict[str, pd.DataFrame | None] = {}
+    for name in ("price_data", "benchmark_prices"):
+        path = Path(getattr(paths, name))
+        if path.is_file() and path.stat().st_size > 0:
+            frame = _load_dated_panel(path)
+            frames[name] = frame if not frame.empty else None
+        else:
+            frames[name] = None
+    return frames
+
+
+def _paper_history_revision_report(staging: DataPaths, previous: DataPaths) -> dict:
+    """Compare the staged download with the already-held snapshot; never blocks the install."""
+    from src.data.quality import build_history_revision_report, data_check_settings
+
+    return build_history_revision_report(
+        _load_revision_panels(staging),
+        _load_revision_panels(previous),
+        {"price_data": staging.price_data, "benchmark_prices": staging.benchmark_prices},
+        data_check_settings(),
+    )
+
+
+def _write_paper_history_revision_report(paths: DataPaths, report: dict) -> None:
+    from src.data.quality import history_revisions_path, write_history_revision_report
+
+    path = write_history_revision_report(history_revisions_path(paths), report)
+    findings = report.get("findings") or []
+    if findings:
+        for item in findings:
+            print(f"{item['severity']} {item['check']} {item['file']}: {item['message']}")
+    else:
+        print(f"Paper history revision check: no already-held close changed by more than "
+              f"{report.get('threshold', 0):.2%} ({path}).")
+
+
 def _backup_paper_snapshot(paths: DataPaths, backup_root: Path) -> None:
     backup_root.mkdir(parents=True, exist_ok=True)
     index: dict[str, str | None] = {}
@@ -440,7 +477,10 @@ def refresh_paper_data(end: str | None = "today", paths: DataPaths | None = None
     Downloads into a staging folder under the paper dir and replaces the current
     snapshot only after the files validate (non-empty, price/volume aligned, last
     date is the last NYSE session before the exclusive end, already-held history
-    retained). A failed or truncated download leaves the previous snapshot in
+    retained). Already-held Yahoo adjusted closes that changed by more than
+    data_checks.history_revision_threshold are recorded in history_revisions.json
+    and surfaced as a non-blocking data-gate WARNING; the new snapshot is still
+    installed. A failed or truncated download leaves the previous snapshot in
     place. Derived paper files (features, ML dataset) are not touched.
     """
     paths = paths or DataPaths.paper()
@@ -456,6 +496,7 @@ def refresh_paper_data(end: str | None = "today", paths: DataPaths | None = None
         download_price_data(end=end, paths=staging, progress=False, skip_excluded=True)
         download_benchmark_data(end=end, paths=staging, progress=False)
         _validate_paper_refresh(staging, paths, end)
+        revision_report = _paper_history_revision_report(staging, paths)
         try:
             stage_paper_membership(staging, paths, end)
             _validate_paper_membership(staging, paths)
@@ -467,6 +508,7 @@ def refresh_paper_data(end: str | None = "today", paths: DataPaths | None = None
             _install_paper_inputs(staging, paths)
             _install_paper_membership(staging, paths)
             write_data_manifest(paths, f"yfinance download, end exclusive {end}")
+            _write_paper_history_revision_report(paths, revision_report)
         except Exception:
             _restore_paper_snapshot(backup_root)
             raise
@@ -490,6 +532,15 @@ def seed_paper_data_from_research(paths: DataPaths | None = None) -> DataPaths:
             shutil.copyfile(src, dst)
             print(f"Copied {src} -> {dst}")
     write_data_manifest(paths, "seeded from the checked-in research snapshot")
+    # No prior paper snapshot to compare; write an empty report so a leftover
+    # file from an earlier refresh cannot stale-match the next data gate.
+    _write_paper_history_revision_report(
+        paths,
+        _paper_history_revision_report(
+            paths,
+            DataPaths(str(Path(paths.root) / ".no-previous-paper-snapshot"), "paper"),
+        ),
+    )
     return paths
 
 

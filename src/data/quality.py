@@ -4,7 +4,7 @@ Read-only: nothing here modifies a data file. Findings carry a severity:
 
 - ``ERROR``   — the data is unusable or inconsistent (smoke tests fail).
 - ``WARNING`` — needs a human look (stale snapshot, empty column, split-like jump,
-  file changed since the manifest).
+  file changed since the manifest, already-held Yahoo closes restated on a paper refresh).
 - ``INFO``    — recorded for the report only (late listings, large but not
   split-like moves).
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +49,12 @@ DEFAULT_DATA_CHECKS: dict[str, Any] = {
     "excluded_symbols": {},
     "paper_stale_severity": "ERROR",
     "membership_stale_severity": "WARNING",
+    # Paper-only: already-held Yahoo auto-adjusted closes that changed on the
+    # next refresh (dividends, splits or vendor corrections). Fixed a priori at
+    # 50 bps, around a typical large-cap quarterly dividend and well above quote
+    # rounding; the new snapshot is still installed.
+    "history_revision_threshold": 0.005,
+    "history_revision_severity": "WARNING",
     "session_settle_minutes": 30,
     "incomplete_session_severity": "ERROR",
     "report_path": "reports/data_quality_report.md",
@@ -502,6 +508,173 @@ def check_membership_freshness(path: str | Path, as_of, settings: dict[str, Any]
     )]
 
 
+HISTORY_REVISION_INPUTS = ("price_data", "benchmark_prices")
+HISTORY_REVISIONS_FILENAME = "history_revisions.json"
+
+
+def history_revisions_path(data_paths) -> Path:
+    """Paper-local history_revisions.json, gitignored with the paper dir."""
+    return Path(data_paths.root) / HISTORY_REVISIONS_FILENAME
+
+
+def _relative_revisions(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    """Absolute relative change on the overlapping date x column grid (NaN if incomparable)."""
+    dates = old.index.intersection(new.index)
+    columns = [column for column in old.columns if column in new.columns]
+    if len(dates) == 0 or not columns:
+        return pd.DataFrame()
+    prev = old.loc[dates, columns].apply(pd.to_numeric, errors="coerce")
+    curr = new.loc[dates, columns].apply(pd.to_numeric, errors="coerce")
+    both = prev.notna() & curr.notna()
+    rel = pd.DataFrame(np.nan, index=dates, columns=columns)
+    nonzero = both & (prev.abs() > 0)
+    rel = rel.mask(nonzero, (curr - prev).abs() / prev.abs())
+    zero_old = both & (prev.abs() == 0) & (curr.abs() > 0)
+    return rel.mask(zero_old, np.inf)
+
+
+def check_history_revisions(
+    current: dict[str, pd.DataFrame | None],
+    previous: dict[str, pd.DataFrame | None],
+    settings: dict[str, Any] | None = None,
+) -> list[DataFinding]:
+    """Warn when a new download revises already-held Yahoo adjusted closes.
+
+    auto_adjust=True series are restated when dividends, splits or vendor
+    corrections are applied. The paper journal marks the book at the then-current
+    close and does not rewrite past NAV, so a silent restatement can look like a
+    holding-period gap. Research is not checked here: that snapshot is frozen
+    and hashed. Thresholds are fixed a priori; the refresh still installs.
+    """
+    settings = settings or {}
+    threshold = float(settings.get("history_revision_threshold", 0.005))
+    severity = str(settings.get("history_revision_severity", "WARNING"))
+    findings: list[DataFinding] = []
+    for name in HISTORY_REVISION_INPUTS:
+        old = previous.get(name)
+        new = current.get(name)
+        if old is None or new is None or getattr(old, "empty", True) or getattr(new, "empty", True):
+            continue
+        rel = _relative_revisions(old, new)
+        if rel.empty:
+            continue
+        breaches: list[tuple[float, pd.Timestamp, str, float, float]] = []
+        for stamp in rel.index:
+            for column in rel.columns:
+                value = rel.at[stamp, column]
+                if pd.notna(value) and value > threshold:
+                    before = float(pd.to_numeric(old.loc[stamp, column], errors="coerce"))
+                    after = float(pd.to_numeric(new.loc[stamp, column], errors="coerce"))
+                    breaches.append((float(value), pd.Timestamp(stamp), str(column), before, after))
+        if not breaches:
+            continue
+        breaches.sort(key=lambda row: row[0], reverse=True)
+        examples: list[str] = []
+        for _, stamp, column, before, after in breaches[:3]:
+            if before != 0:
+                examples.append(
+                    f"{column} {stamp.date()}: {before:.4g} -> {after:.4g} ({after / before - 1:+.2%})"
+                )
+            else:
+                examples.append(f"{column} {stamp.date()}: {before:.4g} -> {after:.4g}")
+        extra = f"; also {'; '.join(examples[1:])}" if len(examples) > 1 else ""
+        findings.append(DataFinding(
+            severity, "history_revision", name,
+            f"{len(breaches)} already-held close(s) changed by more than {threshold:.2%} "
+            f"(max {examples[0]}); Yahoo auto-adjusted history was restated "
+            "(dividends, splits or vendor corrections). Paper NAV is not rewritten, so the "
+            f"journal may gap. The new snapshot was still installed{extra}.",
+        ))
+    return findings
+
+
+def build_history_revision_report(
+    current: dict[str, pd.DataFrame | None],
+    previous: dict[str, pd.DataFrame | None],
+    current_paths: dict[str, str | Path],
+    settings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """SHA-256 of the new files plus any revision findings, for the next data gate."""
+    settings = settings or {}
+    findings = check_history_revisions(current, previous, settings)
+    files: dict[str, Any] = {}
+    for name in HISTORY_REVISION_INPUTS:
+        path = current_paths.get(name)
+        entry: dict[str, Any] = {}
+        if path and Path(path).is_file():
+            entry["sha256"] = file_sha256(path)
+        old = previous.get(name)
+        new = current.get(name)
+        if old is not None and new is not None and not getattr(old, "empty", True) and not getattr(new, "empty", True):
+            rel = _relative_revisions(old, new)
+            comparable = int(rel.notna().to_numpy().sum()) if not rel.empty else 0
+            threshold = float(settings.get("history_revision_threshold", 0.005))
+            revised = int((rel > threshold).to_numpy().sum()) if not rel.empty else 0
+            finite = rel.replace(np.inf, np.nan)
+            entry["compared_cells"] = comparable
+            entry["revised_cells"] = revised
+            entry["max_abs_change"] = (
+                None if finite.empty or bool(finite.isna().all().all())
+                else float(np.nanmax(finite.to_numpy()))
+            )
+        files[name] = entry
+    return {
+        "checked_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "threshold": float(settings.get("history_revision_threshold", 0.005)),
+        "files": files,
+        "findings": [asdict(finding) for finding in findings],
+    }
+
+
+def write_history_revision_report(path: str | Path, report: dict[str, Any]) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return path
+
+
+def check_stored_history_revisions(
+    data_paths,
+    settings: dict[str, Any] | None = None,
+) -> list[DataFinding]:
+    """Replay the last paper refresh's revision findings when the files are unchanged."""
+    del settings  # reserved so the signature matches the other checks
+    if data_paths is None or getattr(data_paths, "kind", "research") != "paper":
+        return []
+    path = history_revisions_path(data_paths)
+    if not path.is_file() or path.stat().st_size == 0:
+        return []
+    try:
+        report = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return [DataFinding(
+            "INFO", "history_revision", str(path),
+            "history revision report is unreadable; re-run make paper-data to refresh it",
+        )]
+    stale: list[str] = []
+    for name, meta in (report.get("files") or {}).items():
+        expected = (meta or {}).get("sha256")
+        file_path = getattr(data_paths, name, None)
+        if not expected or not file_path or not Path(file_path).is_file():
+            continue
+        if file_sha256(file_path) != expected:
+            stale.append(name)
+    if stale:
+        return [DataFinding(
+            "INFO", "history_revision", str(path),
+            "stored history revision report is stale ("
+            + ", ".join(stale)
+            + " changed since the last paper refresh); re-run make paper-data to refresh it",
+        )]
+    findings: list[DataFinding] = []
+    for item in report.get("findings") or []:
+        try:
+            findings.append(DataFinding(item["severity"], item["check"], item["file"], item["message"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return findings
+
+
 def run_data_checks(
     as_of=None,
     config: dict[str, Any] | None = None,
@@ -569,6 +742,7 @@ def run_data_checks(
 
     membership_path = resolve_membership_path(data_paths, root=root)
     findings += check_membership_freshness(membership_path, as_of, settings)
+    findings += check_stored_history_revisions(data_paths, settings)
     summary = {
         "as_of": str(as_of.date()),
         "last_closed_session": str(last_session.date()) if last_session is not None else None,

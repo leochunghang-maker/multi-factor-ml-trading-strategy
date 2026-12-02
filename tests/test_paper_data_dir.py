@@ -50,9 +50,10 @@ def test_paper_dir_resolution_and_guard(monkeypatch) -> None:
 
 
 def test_paper_data_dir_is_gitignored() -> None:
-    out = subprocess.run(["git", "check-ignore", "data/paper/price_data.csv", "data/paper/data_manifest.json"],
+    out = subprocess.run(["git", "check-ignore", "data/paper/price_data.csv", "data/paper/data_manifest.json",
+                          "data/paper/history_revisions.json"],
                          capture_output=True, text=True)
-    assert out.returncode == 0 and len(out.stdout.split()) == 2
+    assert out.returncode == 0 and len(out.stdout.split()) == 3
 
 
 def _fake_download(tickers=c.TICKERS, start=None, end=None, progress=True):
@@ -241,3 +242,41 @@ def test_paper_refresh_keeps_membership_if_fetch_fails(tmp_path, monkeypatch) ->
     assert Path(dest.universe_membership).read_bytes() == before
     assert Path(dest.price_data).is_file()
 
+def test_paper_refresh_records_restated_history_without_blocking(tmp_path, monkeypatch) -> None:
+    from src.data.quality import history_revisions_path
+
+    monkeypatch.setattr(loader, "_download", _fake_download)
+    dest = DataPaths.paper(tmp_path / "paper")
+    loader.refresh_paper_data(end="2026-11-07", paths=dest)
+    first = json.loads(history_revisions_path(dest).read_text())
+    assert first["findings"] == []
+
+    def restating(tickers=c.TICKERS, start=None, end=None, progress=True):
+        data = _fake_download(tickers, start, end, progress)
+        close = data["Close"].copy()
+        names = [name for name in close.columns if name not in {"BK", "SPY"}]
+        if not names:
+            return data
+        col = names[0]
+        close.iloc[10, close.columns.get_loc(col)] *= 0.99
+        return pd.concat({"Close": close, "Volume": data["Volume"]}, axis=1)
+
+    monkeypatch.setattr(loader, "_download", restating)
+    loader.refresh_paper_data(end="2026-11-07", paths=dest)
+    report = json.loads(history_revisions_path(dest).read_text())
+    assert report["findings"] and report["findings"][0]["check"] == "history_revision"
+    findings, _ = run_data_checks(as_of="2026-11-06", data_paths=dest)
+    revisions = [f for f in findings if f.check == "history_revision"]
+    assert len(revisions) == 1 and revisions[0].severity == "WARNING"
+    gate = paper_data_gate(as_of="2026-11-06", data_paths=dest)
+    assert not gate["blocked"]
+    assert any("already-held close" in warning for warning in gate["warnings"])
+
+    # A failed later refresh must leave the last report and snapshot in place.
+    before_report = history_revisions_path(dest).read_text()
+    before_prices = Path(dest.price_data).read_bytes()
+    monkeypatch.setattr(loader, "_download", lambda *args, **kwargs: pd.DataFrame())
+    with pytest.raises(ValueError, match="no price data"):
+        loader.refresh_paper_data(end="2026-11-07", paths=dest)
+    assert history_revisions_path(dest).read_text() == before_report
+    assert Path(dest.price_data).read_bytes() == before_prices

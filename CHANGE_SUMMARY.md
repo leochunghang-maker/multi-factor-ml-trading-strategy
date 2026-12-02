@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-02. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-03. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -186,6 +186,16 @@ trading is local and simulated only. There is no live-money execution path.
   workflow completes (or skips an already-completed date after a passing gate). A subsequent
   successful refresh clears only a previous refresh failure, so a later-step failure is not hidden.
   Research numbers are unaffected.
+
+- **Paper refresh flags restated Yahoo history:** a new paper download used to check only that
+  already-held dates and tickers were still present, so a silent restatement of auto-adjusted
+  closes (dividends, splits or vendor corrections) could move paper NAV versus the journal
+  without a finding. The refresh now compares the new price and benchmark files with the
+  previous snapshot. Relative changes above `data_checks.history_revision_threshold` (0.5%,
+  fixed a priori) are written to `data/paper/history_revisions.json` and shown as a
+  non-blocking data-gate WARNING in `make paper-status`, health and the weekly review. The new
+  snapshot is still installed; a failed refresh leaves the previous snapshot and report in
+  place. Research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 
