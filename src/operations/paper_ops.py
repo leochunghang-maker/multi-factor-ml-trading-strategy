@@ -40,7 +40,7 @@ import os
 import shutil
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -736,8 +736,155 @@ def clear_workflow_failure(
     write_json_atomic(paths.failure, payload)
 
 
-def paper_health_findings(paths: PaperOpsPaths | None = None) -> list[tuple[str, str, str]]:
-    """(severity, check, message) for health: run failure, reconciliation ERROR, gate block or warnings, ledger dupes."""
+DEFAULT_RUN_FRESHNESS = {
+    "stale_run_severity": "WARNING",
+    "stale_run_error_after_sessions": 3,
+}
+
+
+def run_freshness_settings(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Paper-run freshness knobs from ``paper_trading`` (fixed a priori, not tuned)."""
+    if config is None:
+        from src.operations.configuration import load_platform_config
+
+        config = load_platform_config()
+    return {**DEFAULT_RUN_FRESHNESS, **(config.get("paper_trading") or {})}
+
+
+def _as_date(value) -> date:
+    return pd.Timestamp(value).date()
+
+
+def completed_signal_dates(paths: PaperOpsPaths) -> list[date]:
+    """Completed paper signal dates from run folders, else journal, else ledger."""
+    done = completed_runs(paths)
+    if done:
+        return [_as_date(d) for d in done]
+    for table, columns in ((paths.journal_csv, JOURNAL_COLUMNS), (paths.ledger, LEDGER_COLUMNS)):
+        frame = read_csv_safe(table, columns)
+        if not frame.empty and "signal_date" in frame.columns:
+            days = sorted({_as_date(v) for v in frame["signal_date"].dropna()})
+            if days:
+                return days
+    return []
+
+
+def latest_completed_signal_date(paths: PaperOpsPaths) -> date | None:
+    days = completed_signal_dates(paths)
+    return days[-1] if days else None
+
+
+def first_completed_signal_date(paths: PaperOpsPaths) -> date | None:
+    days = completed_signal_dates(paths)
+    return days[0] if days else None
+
+
+def _closed_session(last_closed=None) -> date:
+    if last_closed is not None:
+        return _as_date(last_closed)
+    from src.data.market_calendar import last_completed_session
+
+    return _as_date(last_completed_session())
+
+
+def missed_paper_sessions(
+    paths: PaperOpsPaths,
+    start,
+    end,
+    *,
+    last_closed=None,
+) -> list[date]:
+    """NYSE sessions in ``[start, end]`` after the first completed run, on or
+    before the last closed session, that have no completed paper run.
+
+    Days before the account's first completed run are not missed (the book did
+    not exist yet). With no completed run at all, the list is empty so a fresh
+    checkout is not a permanent finding.
+    """
+    from src.data.market_calendar import trading_days
+
+    first = first_completed_signal_date(paths)
+    if first is None:
+        return []
+    start_d, end_d = _as_date(start), _as_date(end)
+    closed = _closed_session(last_closed)
+    window_start = max(start_d, first + timedelta(days=1))
+    window_end = min(end_d, closed)
+    if window_end < window_start:
+        return []
+    done = set(completed_signal_dates(paths))
+    return [ts.date() for ts in trading_days(window_start, window_end) if ts.date() not in done]
+
+
+def _format_missed(days: list[date], limit: int = 5) -> str:
+    shown = ", ".join(d.isoformat() for d in days[:limit])
+    extra = len(days) - limit
+    if extra > 0:
+        shown += f" and {extra} more"
+    return shown
+
+
+def paper_run_freshness(
+    paths: PaperOpsPaths | None = None,
+    *,
+    last_closed=None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compare the latest completed paper run with the last closed NYSE session.
+
+    A machine with no paper history is silent (same as other operational files).
+    One or two missed closes use ``stale_run_severity`` (default WARNING). Three
+    or more (``stale_run_error_after_sessions``, fixed a priori as more than
+    half a five-session week without marking the book) is ERROR so
+    ``paper-status --strict`` fails. Not written to alerts.jsonl; the finding
+    clears once a later run (or a skip of an already-completed date) brings the
+    journal current.
+    """
+    from src.data.market_calendar import trading_days_between
+
+    paths = paths or PaperOpsPaths.default()
+    settings = run_freshness_settings(config)
+    closed = _closed_session(last_closed)
+    latest = latest_completed_signal_date(paths)
+    first = first_completed_signal_date(paths)
+    payload: dict[str, Any] = {
+        "first_signal_date": first.isoformat() if first else None,
+        "latest_signal_date": latest.isoformat() if latest else None,
+        "last_closed_session": closed.isoformat(),
+        "sessions_behind": 0,
+        "missed_sessions": [],
+        "status": "OK",
+        "finding": None,
+    }
+    if latest is None:
+        payload["status"] = "NONE"
+        return payload
+    if latest >= closed:
+        return payload
+    lag = int(trading_days_between(latest, closed))
+    missed = missed_paper_sessions(paths, latest + timedelta(days=1), closed, last_closed=closed)
+    severity = str(settings.get("stale_run_severity", "WARNING"))
+    error_after = int(settings.get("stale_run_error_after_sessions", 3))
+    if lag >= error_after:
+        severity = "ERROR"
+    missed_text = _format_missed(missed) if missed else "none listed"
+    session_word = "session" if lag == 1 else "sessions"
+    message = (
+        f"Latest completed paper run is {latest.isoformat()}; last closed NYSE session is "
+        f"{closed.isoformat()} ({lag} {session_word} behind, missed {missed_text}). "
+        "Run `make paper-daily` to mark the book through the last close."
+    )
+    payload.update({
+        "sessions_behind": lag,
+        "missed_sessions": [d.isoformat() for d in missed],
+        "status": severity,
+        "finding": (severity, "paper_run_stale", message),
+    })
+    return payload
+
+
+def paper_health_findings(paths: PaperOpsPaths | None = None, *, last_closed=None) -> list[tuple[str, str, str]]:
+    """(severity, check, message) for health: run failure, stale run, reconciliation ERROR, gate block or warnings, ledger dupes."""
     paths = paths or PaperOpsPaths.default()
     findings: list[tuple[str, str, str]] = []
     if paths.failure.exists() and paths.failure.stat().st_size > 0:
@@ -782,6 +929,9 @@ def paper_health_findings(paths: PaperOpsPaths | None = None) -> list[tuple[str,
     if not ledger.empty and ledger["signal_date"].duplicated().any():
         dupes = sorted(ledger.loc[ledger["signal_date"].duplicated(), "signal_date"].astype(str).unique())
         findings.append(("ERROR", "paper_ledger", f"Duplicate ledger rows for signal date(s): {', '.join(dupes)}"))
+    finding = paper_run_freshness(paths, last_closed=last_closed).get("finding")
+    if finding:
+        findings.append(finding)
     return findings
 
 

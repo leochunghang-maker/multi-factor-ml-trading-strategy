@@ -40,10 +40,12 @@ def build_paper_status(paths=None, recent_alerts: int = 10, journal_rows: int = 
         PaperOpsPaths,
         completed_runs,
         paper_health_findings,
+        paper_run_freshness,
         read_csv_safe,
     )
 
     paths = paths or PaperOpsPaths.default()
+    freshness = paper_run_freshness(paths)
     active = [{"severity": s, "check": c, "message": m} for s, c, m in paper_health_findings(paths)]
     journal = read_csv_safe(paths.journal_csv, JOURNAL_COLUMNS)
     latest = None
@@ -75,6 +77,7 @@ def build_paper_status(paths=None, recent_alerts: int = 10, journal_rows: int = 
         "completed_runs": len(runs),
         "first_run": runs[0] if runs else None,
         "latest_run": latest,
+        "run_freshness": freshness,
         "last_gate": _read_json(paths.gate),
         "last_failure": _read_json(paths.failure),
         "last_reconciliation": _read_json(paths.reconciliation),
@@ -122,6 +125,24 @@ def render_paper_status(status: dict[str, Any]) -> str:
         )
     else:
         lines.append("- Latest run: none")
+    freshness = status.get("run_freshness") or {}
+    closed = freshness.get("last_closed_session")
+    latest_day = freshness.get("latest_signal_date")
+    if closed:
+        if latest_day is None:
+            lines.append(f"- Run freshness: no completed paper run yet; last closed NYSE session is {closed}")
+        elif int(freshness.get("sessions_behind") or 0) == 0:
+            lines.append(
+                f"- Run freshness: latest completed signal date {latest_day} is current with "
+                f"last closed NYSE session {closed}"
+            )
+        else:
+            lag = int(freshness["sessions_behind"])
+            word = "session" if lag == 1 else "sessions"
+            lines.append(
+                f"- Run freshness: latest completed signal date {latest_day} is {lag} {word} behind "
+                f"last closed NYSE session {closed}"
+            )
     tracking = status.get("latest_tracking")
     if tracking:
         gap = tracking.get("hold_gap_bps")

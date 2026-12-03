@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-03. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-04. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -196,6 +196,18 @@ trading is local and simulated only. There is no live-money execution path.
   non-blocking data-gate WARNING in `make paper-status`, health and the weekly review. The new
   snapshot is still installed; a failed refresh leaves the previous snapshot and report in
   place. Research numbers are unaffected.
+
+- **A missed paper close is visible to the operator:** `make paper-status`, health and the
+  weekly review used to look at the last successful journal, gate and failure file, so a day
+  that was never run (cron missed, laptop closed, operator skipped) could still look OK.
+  Once a local paper history exists, the latest completed signal date is compared with the
+  last closed NYSE session. One or two missed closes is a WARNING
+  (`paper_trading.stale_run_severity`); three or more
+  (`paper_trading.stale_run_error_after_sessions`, fixed a priori as more than half a
+  five-session week without marking the book) is an ERROR. The weekly review also lists the
+  week's sessions and any missed dates after the first completed run. A fresh checkout with
+  no journal is silent; the finding is not written to `alerts.jsonl` and clears once a later
+  run (or a skip of an already-completed date) is current. Research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 

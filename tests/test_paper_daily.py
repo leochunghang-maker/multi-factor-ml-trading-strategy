@@ -201,8 +201,10 @@ def test_weekly_review_aggregates_journal_alerts_and_gate_history(tmp_path) -> N
         {"checked_at": "2026-11-05T23:00:00+00:00", "as_of": "2026-11-05", "status": "OK", "blocked": False, "warnings": 0},
     ]).to_csv(paths.gate_history, index=False)
 
-    r = build_weekly_review(paths, "2026-11-06")
+    r = build_weekly_review(paths, "2026-11-06", last_closed="2026-11-08")
     assert r["week"] == "2026-W45" and r["runs"] == 2 and r["signal_dates"] == ["2026-11-03", "2026-11-05"]
+    assert r["sessions"] == ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06"]
+    assert r["missed_sessions"] == ["2026-11-02", "2026-11-04", "2026-11-06"]
     assert r["nav_start"] == 100_000.0 and r["nav_end"] == 99_000.0
     assert r["pnl"] == pytest.approx(-1_000.0) and r["return"] == pytest.approx(-0.01)
     assert r["trades_filled"] == 10 and r["orders_rejected"] == 1
@@ -215,13 +217,15 @@ def test_weekly_review_aggregates_journal_alerts_and_gate_history(tmp_path) -> N
     path, _ = write_weekly_review(paths, "2026-11-06")
     text = path.read_text()
     assert path.name == "weekly-2026-W45.md" and "| Data gate checks / blocked / with warnings | 4 / 1 / 2 (25%) |" in text
+    assert "| Sessions / missed | 5 / 3 |" in text
     assert json.loads(path.with_suffix(".json").read_text())["pnl"] == pytest.approx(-1_000.0)
 
 
 def test_weekly_review_of_empty_week_and_gate_history_recording(tmp_path) -> None:
     paths = PaperOpsPaths(tmp_path / "paper")
-    r = build_weekly_review(paths, "2026-11-06")
+    r = build_weekly_review(paths, "2026-11-06", last_closed="2026-11-08")
     assert r["runs"] == 0 and r["pnl"] is None and r["gate_block_rate"] is None and r["gate_warnings"] == 0
+    assert r["missed_sessions"] == []
     gate = {"checked_at": "2026-11-04T22:00:00+00:00", "as_of": "2026-11-04", "status": "ERROR",
             "blocked": True, "errors": ["stale"]}
     with pytest.raises(PaperRunBlocked):

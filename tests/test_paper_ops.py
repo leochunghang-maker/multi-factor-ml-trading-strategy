@@ -87,6 +87,19 @@ def env(tmp_path):
     return PaperOpsPaths(tmp_path / "paper"), FakeSimulation(sim_root)
 
 
+@pytest.fixture(autouse=True)
+def _freeze_last_closed_session(monkeypatch):
+    """Keep existing ops tests independent of the wall-clock last NYSE close.
+
+    The synthetic runs in this module land on 2026-11-02 / 2026-11-03; without a
+    frozen close, a later calendar day would look like a stale paper run.
+    """
+    monkeypatch.setattr(
+        "src.data.market_calendar.last_completed_session",
+        lambda now=None, calendar="NYSE", settle_minutes=30: pd.Timestamp("2026-11-03"),
+    )
+
+
 def _run(paths, fake, day, **kwargs):
     return run_paper_day(day, fake, paths=paths, sim=fake.files, prices={"AAA": fake.price},
                          price_date=day, data_gate={"status": "OK"}, log=lambda _: None, **kwargs)
@@ -436,7 +449,7 @@ def test_workflow_failure_is_an_active_error_until_a_clean_run(env) -> None:
     clear_workflow_failure(paths, step="Feature generation")
     assert paper_health_findings(paths)[0][1] == "paper_run_failed"
 
-    out = _run(paths, fake, "2026-11-02")
+    out = _run(paths, fake, "2026-11-03")
     assert out["status"] == "COMPLETED"
     failure = json.loads(paths.failure.read_text())
     assert failure["cleared"] is True and "cleared_at" in failure

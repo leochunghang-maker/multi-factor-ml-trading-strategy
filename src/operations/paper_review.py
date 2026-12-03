@@ -37,17 +37,23 @@ def _truthy(value) -> bool:
     return str(value).strip().lower() in ("true", "1", "yes")
 
 
-def build_weekly_review(paths=None, week_of=None) -> dict[str, Any]:
+def build_weekly_review(paths=None, week_of=None, last_closed=None) -> dict[str, Any]:
+    from src.data.market_calendar import last_completed_session, trading_days
     from src.operations.paper_ops import (
         GATE_HISTORY_COLUMNS,
         JOURNAL_COLUMNS,
         PaperOpsPaths,
+        missed_paper_sessions,
         read_csv_safe,
     )
 
     paths = paths or PaperOpsPaths.default()
     start, end = week_bounds(week_of)
     iso = start.isocalendar()
+    closed = pd.Timestamp(last_closed).date() if last_closed is not None else last_completed_session().date()
+    session_end = min(end, closed)
+    sessions = [ts.date().isoformat() for ts in trading_days(start, session_end)] if session_end >= start else []
+    missed = [d.isoformat() for d in missed_paper_sessions(paths, start, end, last_closed=closed)]
     journal = read_csv_safe(paths.journal_csv, JOURNAL_COLUMNS)
     if not journal.empty:
         journal = journal.assign(_d=pd.to_datetime(journal["signal_date"]).dt.date).sort_values("_d")
@@ -102,6 +108,9 @@ def build_weekly_review(paths=None, week_of=None) -> dict[str, Any]:
         "end": str(end),
         "runs": runs,
         "signal_dates": [str(d) for d in week["_d"]] if runs else [],
+        "sessions": sessions,
+        "missed_sessions": missed,
+        "last_closed_session": closed.isoformat(),
         "nav_start": nav_start,
         "nav_end": nav_end,
         "pnl": pnl,
@@ -145,6 +154,7 @@ def render_weekly_review(r: dict[str, Any]) -> str:
         "| Metric | Value |",
         "|---|---:|",
         f"| Completed runs | {r['runs']} |",
+        f"| Sessions / missed | {len(r.get('sessions') or [])} / {len(r.get('missed_sessions') or [])} |",
         f"| NAV start → end | {_fmt(r['nav_start'])} → {_fmt(r['nav_end'])} |",
         f"| PnL (incl. costs) | {_fmt(r['pnl'])} |",
         f"| Return | {_fmt(r['return'], 'pct')} |",
@@ -181,6 +191,11 @@ def render_weekly_review(r: dict[str, Any]) -> str:
             "- Within thresholds."]
     lines += ["", "## Runs", ""]
     lines.append(", ".join(r["signal_dates"]) if r["signal_dates"] else "No completed runs this week.")
+    missed = r.get("missed_sessions") or []
+    if missed:
+        lines += ["", "## Missed sessions", "", ", ".join(missed)]
+    elif r.get("sessions"):
+        lines += ["", "## Missed sessions", "", "None."]
     if r["alerts"]:
         lines += ["", "## Alert log (latest 20)", ""]
         lines += [f"- {a['timestamp']} **{a['severity']}** `{a['kind']}`: {a['message']}" for a in r["alerts"]]
