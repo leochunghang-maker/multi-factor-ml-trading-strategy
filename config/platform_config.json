@@ -178,7 +178,9 @@
     "lock_path": "results/operations/paper_daily.lock",
     "lock_stale_hours": 6,
     "stale_run_severity": "WARNING",
-    "stale_run_error_after_sessions": 3
+    "stale_run_error_after_sessions": 3,
+    "stale_backup_severity": "WARNING",
+    "stale_backup_error_after_sessions": 3
   },
   "paper_tracking": {
     "hold_gap_warning_bps": 50.0,

@@ -58,7 +58,7 @@ step) are written to
 run in `results/paper/status.md`. A failed data refresh (the last good snapshot is kept) or a later
 step failure is an active ERROR until a subsequent workflow completes or skips an already-completed
 date after a passing gate. Non-blocking data-check warnings stay on the last gate and in
-status/health; they are not appended to `alerts.jsonl` every day. Back up the account with `make paper-backup` and restore with
+status/health; they are not appended to `alerts.jsonl` every day. A failed operational backup is recorded, raises a one-time `backup_failed` alert, and is a WARNING in status and health; a successful backup that has lagged the last closed NYSE session is a WARNING or ERROR (see README, Backup freshness) and is not re-appended to `alerts.jsonl` on every status check. Back up the account with `make paper-backup` and restore with
 `python scripts/paper_backup.py restore FILE` (refuses to overwrite without `--force`).
 
 Paper-run state under `results/paper/` and paper data under `data/paper/` are local and
@@ -78,7 +78,7 @@ partial intraday bar is rejected.
 `make paper-daily` (`scripts/run_paper_daily.py`) runs one complete simulated paper day:
 lock → data refresh → data gate → paper day → status → weekly review → rotating backup (keeps
 the newest `paper_trading.backup_keep` `paper-daily-*.tar.gz`; manual and `pre-restore-*`
-backups are never pruned) → unlock. Exit codes: 0 ok or already done, 1 failed, 2 blocked
+backups are never pruned) → unlock. A failed backup is recorded and shown in status; the paper-run exit code is unchanged. Exit codes: 0 ok or already done, 1 failed, 2 blocked
 (see `results/paper/status.md`), 3 another run holds the lock. Nothing is sent anywhere; check
 `make paper-status`, `results/paper/alerts.jsonl` and `results/operations/platform_events.jsonl`.
 

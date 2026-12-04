@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-04. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-05. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -208,6 +208,18 @@ trading is local and simulated only. There is no live-money execution path.
   week's sessions and any missed dates after the first completed run. A fresh checkout with
   no journal is silent; the finding is not written to `alerts.jsonl` and clears once a later
   run (or a skip of an already-completed date) is current. Research numbers are unaffected.
+- **A failed or stale paper backup is visible to the operator:** `make paper-daily` used to log a
+  skipped backup and keep the paper-run exit code, and `make paper-status` / `make health` never
+  looked at whether a verified archive existed. A failed operational backup (`make paper-daily`
+  or `make paper-backup`) is now recorded in `results/paper/last_backup.json`, raises a one-time
+  `backup_failed` alert, and is a WARNING in status, health and the weekly review. Once a good
+  backup has been written, one or two closed NYSE sessions without a newer successful archive is a
+  WARNING (`paper_trading.stale_backup_severity`); three or more
+  (`paper_trading.stale_backup_error_after_sessions`, fixed a priori as more than half a
+  five-session week without a recoverable snapshot) is an ERROR, so `paper-status --strict` fails.
+  A machine that has never used the backup commands stays silent. The stale finding is not written
+  to `alerts.jsonl` and clears once a later successful backup is current. The paper-run exit code
+  is unchanged when only the backup step fails. Research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 

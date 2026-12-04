@@ -124,6 +124,9 @@ def test_paper_daily_runs_status_review_and_rotating_backup(tmp_path) -> None:
     verify_backup(archives[-1])
     assert len(results[-1]["pruned"]) == 1
     assert not Path(_settings(tmp_path)["lock_path"]).exists()
+    record = json.loads(paths.last_backup.read_text())
+    assert record["status"] == "ok" and Path(record["archive"]) == archives[-1]
+    assert "Backup freshness" in paths.status_md.read_text()
 
 
 def test_paper_daily_exits_locked_without_running(tmp_path) -> None:
@@ -163,6 +166,20 @@ def test_prune_only_touches_daily_archives(tmp_path) -> None:
     assert len(list(tmp_path.glob("*.tar.gz"))) == 3
     with pytest.raises(ValueError):
         prune_backups(tmp_path, keep=0)
+
+
+
+def test_paper_daily_records_a_failed_backup_and_still_releases_the_lock(tmp_path) -> None:
+    paths = PaperOpsPaths(tmp_path / "results/paper")
+    run = _fake_run_paper(tmp_path)
+    out = run_paper_daily(run, paths=paths, settings=_settings(tmp_path), backup_root=tmp_path,
+                          backup_sources=["empty-source/"], week_of="2026-11-06", log=lambda _: None)
+    assert out["exit_code"] == 0 and "backup_error" in out
+    assert not Path(_settings(tmp_path)["lock_path"]).exists()
+    record = json.loads(paths.last_backup.read_text())
+    assert record["status"] == "failed" and record["last_success_at"] is None
+    assert [a["kind"] for a in read_alerts(paths)] == ["backup_failed"]
+    assert "paper_backup_failed" in paths.status_md.read_text()
 
 
 # --------------------------------------------------------------- weekly review

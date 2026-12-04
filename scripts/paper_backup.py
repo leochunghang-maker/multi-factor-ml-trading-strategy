@@ -18,13 +18,17 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
+from src.operations.paper_alerts import raise_alert  # noqa: E402
 from src.operations.paper_backup import (  # noqa: E402
     BackupError,
     create_backup,
     list_backups,
+    record_backup_result,
     restore_backup,
     verify_backup,
 )
+from src.operations.paper_ops import PaperOpsPaths  # noqa: E402
+from src.operations.paper_status import write_paper_status  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,9 +46,21 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="List archives under backups/paper/.")
     args = parser.parse_args(argv)
 
+    paths = PaperOpsPaths.default()
     try:
         if args.command == "backup":
-            out, manifest = create_backup(args.out, force=args.force)
+            try:
+                out, manifest = create_backup(args.out, force=args.force)
+            except BackupError as exc:
+                record_backup_result(paths, "failed", message=str(exc))
+                raise_alert(paths, "backup_failed", str(exc), details={"reason": "backup_error"})
+                write_paper_status(paths)
+                raise
+            record_backup_result(
+                paths, "ok", archive=out, files=len(manifest["files"]),
+                git_commit=manifest.get("git_commit"),
+            )
+            write_paper_status(paths)
             print(f"Backup written and verified: {out} ({len(manifest['files'])} files)")
         elif args.command == "verify":
             manifest = verify_backup(args.archive)

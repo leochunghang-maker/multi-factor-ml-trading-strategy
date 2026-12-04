@@ -18,6 +18,7 @@ Layout (``results/paper/``, gitignored operator-local state)::
     latest_reconciliation.json   pre-run reconciliation result (read by health)
     last_gate.json               last pre-run data gate result (read by health; blocks and warnings)
     last_failure.json            last unexpected workflow failure (read by health; cleared after a later success)
+    last_backup.json             last operational backup attempt (read by health; success or failure)
     gate_history.csv             one row per pre-run data gate decision, including warning counts (weekly review)
     reviews/weekly-<YYYY>-W<ww>.md/.json   weekly review (src/operations/paper_review.py)
     tracking.csv                 paper vs frictionless target-weight backtest, one row per
@@ -108,6 +109,10 @@ class PaperOpsPaths:
     @property
     def failure(self) -> Path:
         return self.root / "last_failure.json"
+
+    @property
+    def last_backup(self) -> Path:
+        return self.root / "last_backup.json"
 
     @property
     def gate_history(self) -> Path:
@@ -884,7 +889,7 @@ def paper_run_freshness(
 
 
 def paper_health_findings(paths: PaperOpsPaths | None = None, *, last_closed=None) -> list[tuple[str, str, str]]:
-    """(severity, check, message) for health: run failure, stale run, reconciliation ERROR, gate block or warnings, ledger dupes."""
+    """(severity, check, message) for health: run failure, stale run, backup failure/staleness, reconciliation ERROR, gate block or warnings, ledger dupes."""
     paths = paths or PaperOpsPaths.default()
     findings: list[tuple[str, str, str]] = []
     if paths.failure.exists() and paths.failure.stat().st_size > 0:
@@ -932,6 +937,9 @@ def paper_health_findings(paths: PaperOpsPaths | None = None, *, last_closed=Non
     finding = paper_run_freshness(paths, last_closed=last_closed).get("finding")
     if finding:
         findings.append(finding)
+    from src.operations.paper_backup import paper_backup_freshness
+
+    findings.extend(paper_backup_freshness(paths, last_closed=last_closed).get("findings") or [])
     return findings
 
 

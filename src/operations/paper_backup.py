@@ -32,6 +32,8 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import pandas as pd
+
 BACKUP_FORMAT = 1
 MANIFEST_NAME = "BACKUP_MANIFEST.json"
 DEFAULT_BACKUP_DIR = "backups/paper"
@@ -283,3 +285,168 @@ def prune_backups(directory: str | Path, keep: int, prefix: str = "paper-daily-"
     for path in removed:
         path.unlink()
     return removed
+
+
+DEFAULT_BACKUP_FRESHNESS = {
+    "stale_backup_severity": "WARNING",
+    "stale_backup_error_after_sessions": 3,
+}
+
+
+def backup_freshness_settings(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Backup freshness knobs from ``paper_trading`` (fixed a priori, not tuned)."""
+    if config is None:
+        from src.operations.configuration import load_platform_config
+
+        config = load_platform_config()
+    return {**DEFAULT_BACKUP_FRESHNESS, **(config.get("paper_trading") or {})}
+
+
+def backup_record_path(paths) -> Path:
+    return Path(paths.root) / "last_backup.json"
+
+
+def _read_backup_record(paths) -> dict[str, Any] | None:
+    path = backup_record_path(paths)
+    try:
+        payload = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def record_backup_result(
+    paths,
+    status: str,
+    *,
+    archive: str | Path | None = None,
+    message: str | None = None,
+    files: int | None = None,
+    git_commit: str | None = None,
+) -> dict[str, Any]:
+    """Record the latest operational backup attempt under ``results/paper/last_backup.json``.
+
+    A successful record keeps ``last_success_at`` / ``last_success_archive``.
+    A failed attempt preserves the previous successful archive so freshness
+    can still measure how far the last good backup has lagged.
+    """
+    from src.operations.paper_ops import write_json_atomic
+
+    if status not in {"ok", "failed"}:
+        raise ValueError(f"unknown backup record status {status!r}")
+    previous = _read_backup_record(paths) or {}
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    archive_s = str(archive) if archive is not None else None
+    if status == "ok":
+        last_success_at, last_success_archive = now, archive_s
+    else:
+        last_success_at = previous.get("last_success_at")
+        last_success_archive = previous.get("last_success_archive")
+    payload: dict[str, Any] = {
+        "status": status,
+        "created_at": now,
+        "archive": archive_s,
+        "files": files,
+        "message": message,
+        "git_commit": git_commit,
+        "last_success_at": last_success_at,
+        "last_success_archive": last_success_archive,
+    }
+    write_json_atomic(backup_record_path(paths), payload)
+    return payload
+
+
+def paper_backup_freshness(
+    paths=None,
+    *,
+    last_closed=None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compare the last successful paper backup with the last closed NYSE session.
+
+    No record (backup system never used on this machine) is silent. A failed
+    last attempt is a WARNING (``paper_backup_failed``). One or two sessions
+    since the last good backup use ``stale_backup_severity`` (default WARNING);
+    three or more (``stale_backup_error_after_sessions``, fixed a priori as
+    more than half a five-session week without a good archive) is ERROR so
+    ``paper-status --strict`` fails. A failed attempt also raises a one-time
+    ``backup_failed`` alert at the caller; the stale finding is not written
+    to alerts.jsonl and clears once a later successful backup is current.
+    """
+    from src.data.market_calendar import last_completed_session, trading_days_between
+    from src.operations.paper_ops import PaperOpsPaths
+
+    paths = paths or PaperOpsPaths.default()
+    settings = backup_freshness_settings(config)
+    closed = pd.Timestamp(last_closed).date() if last_closed is not None else last_completed_session().date()
+    record = _read_backup_record(paths)
+    payload: dict[str, Any] = {
+        "status": "NONE",
+        "last_attempt_at": None,
+        "last_attempt_status": None,
+        "archive": None,
+        "last_success_at": None,
+        "last_success_archive": None,
+        "last_success_session": None,
+        "last_closed_session": closed.isoformat(),
+        "sessions_behind": 0,
+        "findings": [],
+        "record": record,
+    }
+    if not record:
+        return payload
+
+    payload["last_attempt_at"] = record.get("created_at")
+    payload["last_attempt_status"] = record.get("status")
+    payload["archive"] = record.get("archive")
+    payload["last_success_at"] = record.get("last_success_at")
+    payload["last_success_archive"] = record.get("last_success_archive")
+    findings: list[tuple[str, str, str]] = []
+
+    if record.get("status") == "failed":
+        when = record.get("created_at") or "unknown time"
+        message = record.get("message") or "unknown error"
+        findings.append((
+            "WARNING",
+            "paper_backup_failed",
+            f"Last paper backup attempt failed at {when}: {message}. "
+            "Run `make paper-backup` or `make paper-daily` to write a verified archive.",
+        ))
+
+    success_at = record.get("last_success_at")
+    if success_at:
+        covered = last_completed_session(pd.Timestamp(success_at)).date()
+        payload["last_success_session"] = covered.isoformat()
+        lag = int(trading_days_between(covered, closed))
+        payload["sessions_behind"] = lag
+        if lag > 0:
+            severity = str(settings.get("stale_backup_severity", "WARNING"))
+            error_after = int(settings.get("stale_backup_error_after_sessions", 3))
+            if lag >= error_after:
+                severity = "ERROR"
+            session_word = "session" if lag == 1 else "sessions"
+            archive = record.get("last_success_archive") or "unknown archive"
+            findings.append((
+                severity,
+                "paper_backup_stale",
+                f"Latest successful paper backup is {archive} at {success_at}, covering "
+                f"NYSE session {covered.isoformat()}; last closed session is {closed.isoformat()} "
+                f"({lag} {session_word} behind). Run `make paper-backup` or `make paper-daily`.",
+            ))
+        elif record.get("status") != "failed":
+            payload["status"] = "OK"
+    elif record.get("status") != "failed":
+        findings.append((
+            "WARNING",
+            "paper_backup_failed",
+            "Paper backup record exists but has no successful archive timestamp; "
+            "run `make paper-backup` or `make paper-daily` to write a verified archive.",
+        ))
+
+    if findings:
+        worst = "ERROR" if any(s == "ERROR" for s, _, _ in findings) else "WARNING"
+        payload["status"] = worst
+    payload["findings"] = findings
+    return payload

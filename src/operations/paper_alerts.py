@@ -14,6 +14,8 @@ Alert kinds:
 - ``run_blocked``              (WARNING) e.g. out-of-order signal date.
 - ``run_failed``               (ERROR)   a workflow step failed (refresh, features,
                                          signals, or simulated execution); no new run.
+- ``backup_failed``            (WARNING) an operational backup attempt failed; the
+                                         last good archive, if any, is kept.
 - ``tracking_breach``          (WARNING/ERROR) paper vs frictionless backtest gap
                                          beyond the fixed thresholds (paper_tracking).
 """
@@ -31,6 +33,7 @@ ALERT_KINDS = {
     "drawdown_halt": "WARNING",
     "run_blocked": "WARNING",
     "run_failed": "ERROR",
+    "backup_failed": "WARNING",
     "tracking_breach": "WARNING",
 }
 

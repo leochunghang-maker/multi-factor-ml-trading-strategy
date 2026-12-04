@@ -53,7 +53,7 @@ def run_paper_daily(
     week_of=None,
     log: Callable[[str], None] = print,
 ) -> dict[str, Any]:
-    from src.operations.paper_backup import BackupError, create_backup, prune_backups
+    from src.operations.paper_backup import BackupError, create_backup, prune_backups, record_backup_result
     from src.operations.paper_ops import PaperOpsPaths
     from src.operations.paper_review import write_weekly_review
     from src.operations.paper_status import write_paper_status
@@ -106,9 +106,16 @@ def run_paper_daily(
                 result["pruned"] = [str(p) for p in removed]
                 log(f"backup {out} ({len(manifest['files'])} files); kept newest {settings['backup_keep']}, "
                     f"pruned {len(removed)}")
+                record_backup_result(
+                    paths, "ok", archive=out, files=len(manifest["files"]),
+                    git_commit=manifest.get("git_commit"),
+                )
             except BackupError as exc:
                 result["backup_error"] = str(exc)
                 log(f"backup skipped: {exc}")
+                record_backup_result(paths, "failed", message=str(exc))
+                raise_alert(paths, "backup_failed", str(exc), log=log, details={"reason": "backup_error"})
+            write_paper_status(paths)
     finally:
         lock.release()
     return result

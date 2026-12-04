@@ -124,7 +124,7 @@ def check_data_inputs(config: dict[str, Any], as_of=None) -> tuple[list[HealthFi
 
 
 def check_paper_operations(paths=None) -> list[HealthFinding]:
-    """Paper-run reconciliation (ERROR on mismatch), last workflow failure, last data-gate block or warnings, ledger duplicates."""
+    """Paper-run reconciliation (ERROR on mismatch), last workflow failure, last data-gate block or warnings, stale or failed backup, ledger duplicates."""
     from src.operations.paper_ops import paper_health_findings
 
     try:

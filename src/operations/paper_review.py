@@ -94,6 +94,7 @@ def build_weekly_review(paths=None, week_of=None, last_closed=None) -> dict[str,
     else:
         gate_warnings = 0
 
+    from src.operations.paper_backup import paper_backup_freshness
     from src.operations.paper_tracking import TRACKING_COLUMNS, tracking_path, weekly_tracking
 
     tracking = weekly_tracking(read_csv_safe(tracking_path(paths), TRACKING_COLUMNS), start, end)
@@ -132,6 +133,7 @@ def build_weekly_review(paths=None, week_of=None, last_closed=None) -> dict[str,
         "gate_block_rate": (gate_blocked / gate_checks) if gate_checks else None,
         "alerts": alerts[-20:],
         "tracking": tracking,
+        "backup": paper_backup_freshness(paths, last_closed=closed),
     }
 
 
@@ -196,6 +198,17 @@ def render_weekly_review(r: dict[str, Any]) -> str:
         lines += ["", "## Missed sessions", "", ", ".join(missed)]
     elif r.get("sessions"):
         lines += ["", "## Missed sessions", "", "None."]
+    backup = r.get("backup") or {}
+    backup_findings = backup.get("findings") or []
+    if backup_findings:
+        lines += ["", "## Backup", ""]
+        lines += [f"- **{s}** `{c}`: {m}" for s, c, m in backup_findings]
+    elif backup.get("last_success_session"):
+        lines += [
+            "", "## Backup", "",
+            f"Latest successful backup covers NYSE session {backup['last_success_session']} "
+            f"(last closed session {backup.get('last_closed_session')}).",
+        ]
     if r["alerts"]:
         lines += ["", "## Alert log (latest 20)", ""]
         lines += [f"- {a['timestamp']} **{a['severity']}** `{a['kind']}`: {a['message']}" for a in r["alerts"]]

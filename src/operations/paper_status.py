@@ -46,6 +46,9 @@ def build_paper_status(paths=None, recent_alerts: int = 10, journal_rows: int = 
 
     paths = paths or PaperOpsPaths.default()
     freshness = paper_run_freshness(paths)
+    from src.operations.paper_backup import paper_backup_freshness
+
+    backup = paper_backup_freshness(paths)
     active = [{"severity": s, "check": c, "message": m} for s, c, m in paper_health_findings(paths)]
     journal = read_csv_safe(paths.journal_csv, JOURNAL_COLUMNS)
     latest = None
@@ -78,6 +81,7 @@ def build_paper_status(paths=None, recent_alerts: int = 10, journal_rows: int = 
         "first_run": runs[0] if runs else None,
         "latest_run": latest,
         "run_freshness": freshness,
+        "backup_freshness": backup,
         "last_gate": _read_json(paths.gate),
         "last_failure": _read_json(paths.failure),
         "last_reconciliation": _read_json(paths.reconciliation),
@@ -142,6 +146,34 @@ def render_paper_status(status: dict[str, Any]) -> str:
             lines.append(
                 f"- Run freshness: latest completed signal date {latest_day} is {lag} {word} behind "
                 f"last closed NYSE session {closed}"
+            )
+    backup = status.get("backup_freshness") or {}
+    if backup.get("last_attempt_status") or backup.get("last_success_at"):
+        closed_b = backup.get("last_closed_session")
+        success_session = backup.get("last_success_session")
+        attempt = backup.get("last_attempt_status")
+        if attempt == "failed" and not success_session:
+            lines.append(
+                f"- Backup freshness: last attempt failed at {backup.get('last_attempt_at')}; "
+                "no successful paper backup recorded yet"
+            )
+        elif int(backup.get("sessions_behind") or 0) == 0 and attempt != "failed":
+            lines.append(
+                f"- Backup freshness: latest successful backup covers NYSE session {success_session} "
+                f"and is current with last closed session {closed_b}"
+            )
+        elif int(backup.get("sessions_behind") or 0) == 0:
+            lines.append(
+                f"- Backup freshness: latest successful backup covers NYSE session {success_session} "
+                f"and is current with last closed session {closed_b}, but the last attempt failed"
+            )
+        else:
+            lag_b = int(backup["sessions_behind"])
+            word_b = "session" if lag_b == 1 else "sessions"
+            lines.append(
+                f"- Backup freshness: latest successful backup covers NYSE session {success_session} "
+                f"and is {lag_b} {word_b} behind last closed session {closed_b}"
+                + ("; last attempt failed" if attempt == "failed" else "")
             )
     tracking = status.get("latest_tracking")
     if tracking:
