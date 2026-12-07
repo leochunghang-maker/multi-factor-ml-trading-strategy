@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-05. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-08. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -220,6 +220,14 @@ trading is local and simulated only. There is no live-money execution path.
   A machine that has never used the backup commands stays silent. The stale finding is not written
   to `alerts.jsonl` and clears once a later successful backup is current. The paper-run exit code
   is unchanged when only the backup step fails. Research numbers are unaffected.
+- **A recorded paper backup is checked for recoverability:** `last_backup.json` used to be enough for
+  status and health to treat a backup as current, even if the archive had been deleted, pruned out of
+  band, or corrupted. `make paper-status`, `make health` and the weekly review now resolve the last
+  successful archive and run `verify_backup` on it. A missing file is `paper_backup_missing`; a failed
+  SHA-256 manifest check is `paper_backup_corrupt`. Both are ERROR, so `paper-status --strict` fails.
+  The findings are not written to `alerts.jsonl` and clear once a later successful, verifiable backup
+  is current. A machine that has never used the backup commands stays silent. Research numbers are
+  unaffected.
 
 ## Original structural refactor (May 2026)
 

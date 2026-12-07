@@ -152,7 +152,18 @@ def render_paper_status(status: dict[str, Any]) -> str:
         closed_b = backup.get("last_closed_session")
         success_session = backup.get("last_success_session")
         attempt = backup.get("last_attempt_status")
-        if attempt == "failed" and not success_session:
+        unusable = next(
+            (c for _s, c, _m in (backup.get("findings") or []) if c in ("paper_backup_missing", "paper_backup_corrupt")),
+            None,
+        )
+        if unusable:
+            archive = backup.get("last_success_archive") or backup.get("archive") or "the recorded archive"
+            reason = "is missing" if unusable == "paper_backup_missing" else "failed integrity verification"
+            lines.append(
+                f"- Backup freshness: recorded archive `{archive}` {reason}; "
+                f"last closed session is {closed_b}. Run `make paper-backup` or `make paper-daily`."
+            )
+        elif attempt == "failed" and not success_session:
             lines.append(
                 f"- Backup freshness: last attempt failed at {backup.get('last_attempt_at')}; "
                 "no successful paper backup recorded yet"

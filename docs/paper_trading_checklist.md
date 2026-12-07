@@ -48,7 +48,7 @@ This checklist is for the local simulated paper-trading workflow. It does not en
 ## After The Run
 
 - Review `results/paper/status.md` (`make paper-status`) and `results/paper/latest_run.md`.
-  These local files are the daily operator summary for portfolio value, cash, holdings, turnover, drawdown, warnings, and rejected orders. Confirm the latest completed signal date is current with the last closed NYSE session, and that the last successful paper backup is current (or that a failed backup is visible). `reports/paper_trading_status.md` is only a pointer.
+  These local files are the daily operator summary for portfolio value, cash, holdings, turnover, drawdown, warnings, and rejected orders. Confirm the latest completed signal date is current with the last closed NYSE session, and that the last successful paper backup is current, still present on disk, and verifiable (or that a failed, missing or corrupt backup is visible). `reports/paper_trading_status.md` is only a pointer.
 
 - Review `results/simulation/execution_log.csv`.
   Execution logs matter because they create an audit trail for fills, skips, failures, and rejected orders.

@@ -889,7 +889,7 @@ def paper_run_freshness(
 
 
 def paper_health_findings(paths: PaperOpsPaths | None = None, *, last_closed=None) -> list[tuple[str, str, str]]:
-    """(severity, check, message) for health: run failure, stale run, backup failure/staleness, reconciliation ERROR, gate block or warnings, ledger dupes."""
+    """(severity, check, message) for health: run failure, stale run, backup failure/staleness/missing/corrupt archive, reconciliation ERROR, gate block or warnings, ledger dupes."""
     paths = paths or PaperOpsPaths.default()
     findings: list[tuple[str, str, str]] = []
     if paths.failure.exists() and paths.failure.stat().st_size > 0:

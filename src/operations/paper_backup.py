@@ -358,11 +358,56 @@ def record_backup_result(
     return payload
 
 
+
+def resolve_backup_archive(
+    archive: str | Path,
+    root: str | Path = ".",
+    paths=None,
+) -> Path:
+    """Resolve a recorded archive path against ``root`` (repo root by default).
+
+    Absolute paths are used as-is. A relative path is first tried under
+    ``root`` (the working directory when status is run from the repo, as
+    ``make paper-status`` does). If that file is missing and ``paths`` is the
+    default ``results/paper`` layout, also try the repo root inferred as
+    ``paths.root/../..``.
+    """
+    path = Path(archive)
+    if path.is_absolute():
+        return path
+    root_path = Path(root)
+    candidate = root_path / path
+    if candidate.is_file():
+        return candidate
+    if paths is not None:
+        inferred = Path(paths.root).resolve().parent.parent / path
+        if inferred.is_file():
+            return inferred
+    return candidate
+
+
+def inspect_backup_archive(
+    archive: str | Path,
+    root: str | Path = ".",
+    paths=None,
+) -> dict[str, Any]:
+    """Check that a recorded archive still exists and passes ``verify_backup``."""
+    path = resolve_backup_archive(archive, root, paths)
+    if not path.is_file():
+        return {"path": path, "exists": False, "verified": False, "error": f"{path} not found"}
+    try:
+        verify_backup(path)
+    except BackupError as exc:
+        return {"path": path, "exists": True, "verified": False, "error": str(exc)}
+    return {"path": path, "exists": True, "verified": True, "error": None}
+
+
 def paper_backup_freshness(
     paths=None,
     *,
     last_closed=None,
     config: dict[str, Any] | None = None,
+    root: str | Path = ".",
 ) -> dict[str, Any]:
     """Compare the last successful paper backup with the last closed NYSE session.
 
@@ -371,9 +416,13 @@ def paper_backup_freshness(
     since the last good backup use ``stale_backup_severity`` (default WARNING);
     three or more (``stale_backup_error_after_sessions``, fixed a priori as
     more than half a five-session week without a good archive) is ERROR so
-    ``paper-status --strict`` fails. A failed attempt also raises a one-time
-    ``backup_failed`` alert at the caller; the stale finding is not written
-    to alerts.jsonl and clears once a later successful backup is current.
+    ``paper-status --strict`` fails. A recorded last successful archive that is
+    missing (``paper_backup_missing``) or fails ``verify_backup``
+    (``paper_backup_corrupt``) is an ERROR: the record is not a recoverable
+    snapshot. Those usability findings, and the stale finding, are not written
+    to alerts.jsonl; they clear once a later successful, verifiable backup is
+    current. A failed attempt also raises a one-time ``backup_failed`` alert at
+    the caller.
     """
     from src.data.market_calendar import last_completed_session, trading_days_between
     from src.operations.paper_ops import PaperOpsPaths
@@ -392,6 +441,9 @@ def paper_backup_freshness(
         "last_success_session": None,
         "last_closed_session": closed.isoformat(),
         "sessions_behind": 0,
+        "archive_exists": None,
+        "archive_verified": None,
+        "resolved_archive": None,
         "findings": [],
         "record": record,
     }
@@ -414,6 +466,29 @@ def paper_backup_freshness(
             f"Last paper backup attempt failed at {when}: {message}. "
             "Run `make paper-backup` or `make paper-daily` to write a verified archive.",
         ))
+
+    success_archive = record.get("last_success_archive")
+    if success_archive:
+        inspection = inspect_backup_archive(success_archive, root, paths)
+        payload["resolved_archive"] = str(inspection["path"])
+        payload["archive_exists"] = inspection["exists"]
+        payload["archive_verified"] = inspection["verified"]
+        if not inspection["exists"]:
+            findings.append((
+                "ERROR",
+                "paper_backup_missing",
+                f"Last successful paper backup {success_archive} is missing "
+                f"({inspection['error']}). The last_backup.json record is not a recoverable "
+                "snapshot. Run `make paper-backup` or `make paper-daily` to write a verified archive.",
+            ))
+        elif not inspection["verified"]:
+            findings.append((
+                "ERROR",
+                "paper_backup_corrupt",
+                f"Last successful paper backup {success_archive} failed verification: "
+                f"{inspection['error']}. The recorded recover point is unusable. "
+                "Run `make paper-backup` or `make paper-daily` to write a verified archive.",
+            ))
 
     success_at = record.get("last_success_at")
     if success_at:
