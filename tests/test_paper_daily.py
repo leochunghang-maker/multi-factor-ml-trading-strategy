@@ -257,3 +257,28 @@ def test_weekly_review_of_empty_week_and_gate_history_recording(tmp_path) -> Non
     assert list(history["warnings"]) == [0, 0, 1]
     r = build_weekly_review(paths, "2026-11-06")
     assert (r["gate_checks"], r["gate_blocked"], r["gate_warnings"]) == (3, 1, 1)
+
+
+def test_paper_daily_review_describes_the_backup_written_in_the_same_run(tmp_path) -> None:
+    """The weekly review is written after the rotating backup, so it does not repeat an old stale finding."""
+    from src.operations.paper_backup import create_backup, record_backup_result
+
+    paths = PaperOpsPaths(tmp_path / "results/paper")
+    paths.root.mkdir(parents=True)
+    (paths.root / "ledger.csv").write_text("signal_date\n2026-11-06\n")
+    old, _ = create_backup(tmp_path / "backups/paper/paper-daily-20200101T000000Z.tar.gz",
+                           sources=["results/paper/"], root=tmp_path)
+    record = record_backup_result(paths, "ok", archive=old)
+    record["created_at"] = record["last_success_at"] = "2020-01-01T00:00:00+00:00"
+    paths.last_backup.write_text(json.dumps(record))
+
+    run_paper_daily(_fake_run_paper(tmp_path), [], paths=paths, settings=_settings(tmp_path),
+                    backup_sources=["results/paper/"], backup_root=tmp_path, log=lambda _: None)
+
+    reviews = list(paths.reviews.glob("weekly-*.md"))
+    assert len(reviews) == 1
+    text = reviews[0].read_text()
+    assert "paper_backup_stale" not in text
+    assert "Latest successful backup covers NYSE session" in text
+    assert "Backup freshness" in paths.status_md.read_text()
+    assert "paper_backup_stale" not in paths.status_md.read_text()

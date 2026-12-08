@@ -12,9 +12,11 @@ from src.operations.paper_backup import (
     BackupError,
     collect_files,
     create_backup,
+    record_backup_result,
     restore_backup,
     verify_backup,
 )
+from src.operations.run_lock import RunLock
 
 SOURCES = ["results/paper/", "data/paper/", "results/simulation/*"]
 
@@ -134,3 +136,95 @@ def test_verify_detects_tampering_missing_files_and_unsafe_paths(tmp_path) -> No
 def test_backup_with_nothing_to_save_fails(tmp_path) -> None:
     with pytest.raises(BackupError, match="nothing to back up"):
         create_backup(tmp_path / "b.tar.gz", sources=SOURCES, root=tmp_path)
+
+
+def _load_script(name: str):
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / name
+    spec = importlib.util.spec_from_file_location(name.removesuffix(".py"), path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _hold_lock(monkeypatch, lock_path: Path):
+    """Point the shared paper lock at ``lock_path`` and return a live holder."""
+    import src.operations.paper_daily as paper_daily
+
+    real = paper_daily.paper_lock
+    monkeypatch.setattr(
+        paper_daily, "paper_lock",
+        lambda settings=None, log=print: real({**(settings or paper_daily.daily_settings()),
+                                               "lock_path": str(lock_path)}, log=log),
+    )
+    return RunLock(lock_path).acquire()
+
+
+def test_restore_cli_repoints_the_backup_record(tmp_path, monkeypatch) -> None:
+    from src.operations.paper_ops import PaperOpsPaths
+
+    root = tmp_path / "repo"
+    _make_state(root)
+    paths = PaperOpsPaths(root / "results/paper")
+    older, _ = create_backup(root / "backups/paper/older.tar.gz", sources=SOURCES, root=root)
+    record_backup_result(paths, "ok", archive=older)
+    newer, manifest = create_backup(root / "backups/paper/newer.tar.gz", sources=SOURCES, root=root)
+
+    cli = _load_script("paper_backup.py")
+    monkeypatch.setattr(cli.PaperOpsPaths, "default", classmethod(lambda cls: paths))
+    assert cli.main(["restore", str(newer), "--force"]) == 0
+    record = json.loads(paths.last_backup.read_text())
+    assert Path(record["last_success_archive"]) == newer
+    assert record["last_success_at"] == manifest["created_at"]
+
+
+def test_backup_and_restore_cli_respect_the_paper_lock(tmp_path, monkeypatch) -> None:
+    from src.operations.paper_alerts import read_alerts
+    from src.operations.paper_daily import LOCKED_EXIT_CODE
+    from src.operations.paper_ops import PaperOpsPaths
+
+    root = tmp_path / "repo"
+    _make_state(root)
+    paths = PaperOpsPaths(root / "results/paper")
+    archive, _ = create_backup(root / "backups/paper/a.tar.gz", sources=SOURCES, root=root)
+    before = _snapshot(root)
+
+    cli = _load_script("paper_backup.py")
+    monkeypatch.setattr(cli.PaperOpsPaths, "default", classmethod(lambda cls: paths))
+    holder = _hold_lock(monkeypatch, tmp_path / "daily.lock")
+    try:
+        assert cli.main(["backup", "--out", str(root / "backups/paper/b.tar.gz")]) == LOCKED_EXIT_CODE
+        assert cli.main(["restore", str(archive), "--force"]) == LOCKED_EXIT_CODE
+        assert cli.main(["verify", str(archive)]) == 0  # read-only: no lock needed
+    finally:
+        holder.release()
+    assert not (root / "backups/paper/b.tar.gz").exists()
+    after = _snapshot(root)
+    # The refused commands only record a run_blocked alert and refresh the status summary.
+    bookkeeping = {"results/paper/alerts.jsonl", "results/paper/status.json", "results/paper/status.md"}
+    assert {k: v for k, v in after.items() if k not in bookkeeping} == before
+    assert [a["details"]["command"] for a in read_alerts(paths)] == ["backup", "restore"]
+
+    assert cli.main(["backup", "--out", str(root / "backups/paper/b.tar.gz")]) == 0
+    assert (root / "backups/paper/b.tar.gz").exists()
+    assert not (tmp_path / "daily.lock").exists()
+
+
+def test_paper_data_cli_respects_the_paper_lock(tmp_path, monkeypatch, capsys) -> None:
+    import src.data_loader as data_loader
+    from src.operations.paper_daily import LOCKED_EXIT_CODE
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("paper data must not be refreshed while the lock is held")
+
+    monkeypatch.setattr(data_loader, "refresh_paper_data", must_not_run)
+    monkeypatch.setattr(data_loader, "seed_paper_data_from_research", must_not_run)
+    holder = _hold_lock(monkeypatch, tmp_path / "daily.lock")
+    try:
+        assert data_loader.main(["--paper"]) == LOCKED_EXIT_CODE
+        assert data_loader.main(["--paper", "--seed-from-research"]) == LOCKED_EXIT_CODE
+    finally:
+        holder.release()
+    assert "Not starting" in capsys.readouterr().out

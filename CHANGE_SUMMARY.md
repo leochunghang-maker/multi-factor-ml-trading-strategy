@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-08. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-09. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -228,6 +228,20 @@ trading is local and simulated only. There is no live-money execution path.
   The findings are not written to `alerts.jsonl` and clear once a later successful, verifiable backup
   is current. A machine that has never used the backup commands stays silent. Research numbers are
   unaffected.
+- **Paper backup records stay consistent after `make paper-daily` and after a restore, and
+  side commands share the run lock:** `make paper-daily` wrote status and the weekly review
+  *before* its rotating backup, so the saved weekly review could list a stale-backup ERROR for
+  the previous archive even though the same run had just written a current one (status was
+  rewritten after the backup and was right). The backup now runs before status and the weekly
+  review. A restore replaces `results/paper/` with the archive's content, including the
+  `last_backup.json` from the moment the archive was written, which names an *earlier* backup;
+  after restoring a good archive, status could therefore report a stale or missing backup. The
+  restore command now repoints `last_backup.json` at the restored archive, dated with that
+  archive's own `created_at`, so restoring an old archive still reads as stale. Separately,
+  `make paper-data` and `paper_backup.py backup` / `restore` did not take the paper run lock,
+  so they could overlap a scheduled run and back up or replace files mid-write. They now take
+  the same lock and exit with code 3 (plus a `run_blocked` alert) if a run holds it; `verify`
+  and `list` stay lock-free. Research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 

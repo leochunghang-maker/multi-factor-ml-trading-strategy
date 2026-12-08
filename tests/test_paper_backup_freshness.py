@@ -291,3 +291,31 @@ def test_weekly_review_lists_a_missing_backup(tmp_path: Path) -> None:
     assert review["backup"]["status"] == "ERROR"
     text = render_weekly_review(review)
     assert "## Backup" in text and "paper_backup_missing" in text
+
+
+def test_restore_record_points_at_the_restored_archive(tmp_path: Path) -> None:
+    """A restore brings back the older last_backup.json inside the archive; the record is repointed."""
+    from src.operations.paper_backup import record_restored_backup, restore_backup
+
+    root = tmp_path / "repo"
+    paths = PaperOpsPaths(root / "results/paper")
+    paths.root.mkdir(parents=True)
+    (paths.root / "ledger.csv").write_text("signal_date\n2026-11-06\n")
+
+    # Older backup, recorded as the last success at the time.
+    older, _ = create_backup(root / "backups/paper/paper-daily-20200101T000000Z.tar.gz",
+                             sources=["results/paper/"], root=root)
+    record_backup_result(paths, "ok", archive=older)
+    # Newer backup: its embedded last_backup.json still names the older archive.
+    newer, manifest = create_backup(root / "backups/paper/paper-daily-20261202T220000Z.tar.gz",
+                                    sources=["results/paper/"], root=root)
+
+    result = restore_backup(newer, root=root, force=True)
+    embedded = json.loads(paths.last_backup.read_text())
+    assert Path(embedded["last_success_archive"]) == older
+
+    record_restored_backup(paths, newer, result)
+    updated = json.loads(paths.last_backup.read_text())
+    assert updated["status"] == "ok"
+    assert Path(updated["last_success_archive"]) == newer
+    assert updated["last_success_at"] == manifest["created_at"]

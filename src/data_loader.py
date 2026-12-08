@@ -611,11 +611,28 @@ def parse_args(argv=None):
 def main(argv=None) -> int:
     args = parse_args(argv)
     if args.paper or args.paper_dir:
-        paths = DataPaths.paper(args.paper_dir)
-        if args.seed_from_research:
-            seed_paper_data_from_research(paths)
-        else:
-            refresh_paper_data(end=args.end or "today", paths=paths)
+        # Same lock as the paper run: do not swap data/paper/ under a running paper day.
+        from src.operations.paper_daily import LOCKED_EXIT_CODE, hold_paper_lock
+        from src.operations.run_lock import LockHeld
+
+        try:
+            with hold_paper_lock():
+                paths = DataPaths.paper(args.paper_dir)
+                if args.seed_from_research:
+                    seed_paper_data_from_research(paths)
+                else:
+                    refresh_paper_data(end=args.end or "today", paths=paths)
+        except LockHeld as exc:
+            from src.operations.paper_alerts import raise_alert
+            from src.operations.paper_ops import PaperOpsPaths
+            from src.operations.paper_status import write_paper_status
+
+            print(f"Not starting: {exc}")
+            ops = PaperOpsPaths.default()
+            raise_alert(ops, "run_blocked", f"paper data refresh not started: {exc}",
+                        details={"reason": "lock_held", "command": "paper-data"})
+            write_paper_status(ops)
+            return LOCKED_EXIT_CODE
         print(f"Paper data ready in {paths.root}/ (research data/ untouched).")
         return 0
     if args.seed_from_research:

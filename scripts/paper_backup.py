@@ -24,11 +24,14 @@ from src.operations.paper_backup import (  # noqa: E402
     create_backup,
     list_backups,
     record_backup_result,
+    record_restored_backup,
     restore_backup,
     verify_backup,
 )
+from src.operations.paper_daily import LOCKED_EXIT_CODE, hold_paper_lock  # noqa: E402
 from src.operations.paper_ops import PaperOpsPaths  # noqa: E402
 from src.operations.paper_status import write_paper_status  # noqa: E402
+from src.operations.run_lock import LockHeld  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,6 +50,21 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     paths = PaperOpsPaths.default()
+    if args.command in ("backup", "restore"):
+        # Same lock as the paper run: never back up or restore while a run is writing state.
+        try:
+            with hold_paper_lock():
+                return _dispatch(args, paths)
+        except LockHeld as exc:
+            print(f"Not starting: {exc}", file=sys.stderr)
+            raise_alert(paths, "run_blocked", f"{args.command} not started: {exc}",
+                        details={"reason": "lock_held", "command": args.command})
+            write_paper_status(paths)
+            return LOCKED_EXIT_CODE
+    return _dispatch(args, paths)
+
+
+def _dispatch(args: argparse.Namespace, paths: PaperOpsPaths) -> int:
     try:
         if args.command == "backup":
             try:
@@ -72,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"(backup created {result['created_at']}).")
             if result["safety_backup"]:
                 print(f"Previous state saved to {result['safety_backup']}")
+            record_restored_backup(paths, args.archive, result)
             print("Next: make paper-status, then a paper run reconciles against the restored state.")
         else:
             backups = list_backups()

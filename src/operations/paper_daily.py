@@ -1,10 +1,12 @@
 """``make paper-daily``: one scheduled paper day, end to end, never overlapping.
 
 Order: take the lock -> paper run (refresh -> data gate -> paper day, via
-scripts/run_daily_paper_trading.py) -> status summary -> weekly review ->
-rotating backup (keep the newest N ``paper-daily-*`` archives) -> release the
-lock. Status, review and backup are written even when the run was blocked,
-so the operator sees why. Simulated paper trading only; local files only.
+scripts/run_daily_paper_trading.py) -> rotating backup (keep the newest N
+``paper-daily-*`` archives) -> status summary -> weekly review -> release the lock.
+Backup, status and review are written even when the run was blocked, so the
+operator sees why. The backup comes before status and the review so both
+describe the backup this run just wrote, not the previous one. Simulated paper
+trading only; local files only.
 
 Exit codes: the paper run's code (0 ok/skipped, 2 blocked, 1 failed), or 3 when
 another run holds the lock.
@@ -12,9 +14,10 @@ another run holds the lock.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from src.operations.paper_alerts import raise_alert
 from src.operations.run_lock import LockHeld, RunLock
@@ -39,6 +42,26 @@ def daily_settings(config: dict[str, Any] | None = None) -> dict[str, Any]:
 def paper_lock(settings: dict[str, Any] | None = None, log: Callable[[str], None] = print) -> RunLock:
     settings = settings or daily_settings()
     return RunLock(Path(settings["lock_path"]), float(settings["lock_stale_hours"]) * 3600, log=log)
+
+
+@contextmanager
+def hold_paper_lock(
+    settings: dict[str, Any] | None = None,
+    log: Callable[[str], None] = print,
+) -> Iterator[RunLock]:
+    """Hold the paper run lock for a command that changes paper state outside a run.
+
+    ``make paper-data``, ``paper_backup.py backup`` and ``paper_backup.py restore``
+    rewrite ``data/paper/`` or the paper account. Without the shared lock they could
+    overlap a scheduled ``make paper-daily`` and leave a backup or a restored state
+    that mixes files from two moments. Raises ``LockHeld`` if a live run holds it.
+    """
+    lock = paper_lock(settings, log=log)
+    lock.acquire()
+    try:
+        yield lock
+    finally:
+        lock.release()
 
 
 def run_paper_daily(
@@ -84,16 +107,6 @@ def run_paper_daily(
                 log(f"warning: could not record workflow failure: {rec_exc}")
         result["exit_code"] = code
 
-        log("== status ==")
-        status = write_paper_status(paths)
-        result["overall_status"] = status["overall_status"]
-        log(f"paper status {status['overall_status']} -> {paths.status_md}")
-
-        log("== weekly review ==")
-        review_path, _ = write_weekly_review(paths, week_of)
-        result["review"] = str(review_path)
-        log(f"weekly review -> {review_path}")
-
         if backup:
             log("== backup ==")
             stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -115,7 +128,16 @@ def run_paper_daily(
                 log(f"backup skipped: {exc}")
                 record_backup_result(paths, "failed", message=str(exc))
                 raise_alert(paths, "backup_failed", str(exc), log=log, details={"reason": "backup_error"})
-            write_paper_status(paths)
+        log("== status ==")
+        status = write_paper_status(paths)
+        result["overall_status"] = status["overall_status"]
+        log(f"paper status {status['overall_status']} -> {paths.status_md}")
+
+        log("== weekly review ==")
+        review_path, _ = write_weekly_review(paths, week_of)
+        result["review"] = str(review_path)
+        log(f"weekly review -> {review_path}")
+
     finally:
         lock.release()
     return result

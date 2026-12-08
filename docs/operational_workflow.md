@@ -76,9 +76,10 @@ partial intraday bar is rejected.
 ## Scheduling the Paper Day (examples, not installed)
 
 `make paper-daily` (`scripts/run_paper_daily.py`) runs one complete simulated paper day:
-lock → data refresh → data gate → paper day → status → weekly review → rotating backup (keeps
+lock → data refresh → data gate → paper day → rotating backup (keeps
 the newest `paper_trading.backup_keep` `paper-daily-*.tar.gz`; manual and `pre-restore-*`
-backups are never pruned) → unlock. A failed backup is recorded and shown in status; the paper-run exit code is unchanged. Exit codes: 0 ok or already done, 1 failed, 2 blocked
+backups are never pruned) → status → weekly review → unlock. The backup runs before
+status and the weekly review, so both describe the backup written in the same run. A failed backup is recorded and shown in status; the paper-run exit code is unchanged. Exit codes: 0 ok or already done, 1 failed, 2 blocked
 (see `results/paper/status.md`), 3 another run holds the lock. Nothing is sent anywhere; check
 `make paper-status`, `results/paper/alerts.jsonl` and `results/operations/platform_events.jsonl`.
 
@@ -126,7 +127,8 @@ WantedBy=timers.target
 ```
 
 The lock makes overlapping triggers safe (a manual `make paper` during a scheduled run exits with
-code 3). A crashed run leaves a stale lock that the next run removes automatically (dead pid on
+code 3). `make paper-data` and `paper_backup.py backup` / `restore` use the same lock and exit with
+code 3 if a run holds it. A crashed run leaves a stale lock that the next run removes automatically (dead pid on
 the same host, or older than `paper_trading.lock_stale_hours`).
 
 ## Paper vs Backtest Tracking

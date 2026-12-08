@@ -1,6 +1,6 @@
 """Scheduled daily paper run (``make paper-daily``); simulated paper trading only.
 
-    python scripts/run_paper_daily.py                       # refresh -> gate -> paper day -> status -> review -> backup
+    python scripts/run_paper_daily.py                       # refresh -> gate -> paper day -> backup -> status -> review
     python scripts/run_paper_daily.py --skip-data-refresh --as-of 2026-10-30
     python scripts/run_paper_daily.py --keep 20 --no-backup
 

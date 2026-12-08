@@ -271,6 +271,28 @@ def restore_backup(
             "git_commit": manifest.get("git_commit"), "safety_backup": str(safety) if safety else None}
 
 
+def record_restored_backup(paths, archive: str | Path, result: dict[str, Any]) -> dict[str, Any]:
+    """Point ``last_backup.json`` at the archive a restore just installed.
+
+    The archive holds the ``last_backup.json`` of the moment it was written, which
+    describes an *earlier* backup (or none). After a restore, status and health
+    would otherwise judge backup freshness by that older record and could report a
+    stale or missing backup right after a good archive was restored. The restored
+    archive exists and was verified (``restore_backup`` verifies it first), so it is the
+    recoverable snapshot of the restored state. Its own ``created_at`` is the
+    success time, so restoring an old archive still reads as stale.
+    The caller must hold the paper run lock, as the restore command does.
+    """
+    return record_backup_result(
+        paths,
+        "ok",
+        archive=archive,
+        files=result.get("restored_files"),
+        git_commit=result.get("git_commit"),
+        recorded_at=result.get("created_at"),
+    )
+
+
 def list_backups(root: str | Path = ".") -> list[Path]:
     base = Path(root) / DEFAULT_BACKUP_DIR
     return sorted(base.glob("*.tar.gz")) if base.exists() else []
@@ -325,19 +347,22 @@ def record_backup_result(
     message: str | None = None,
     files: int | None = None,
     git_commit: str | None = None,
+    recorded_at: str | None = None,
 ) -> dict[str, Any]:
     """Record the latest operational backup attempt under ``results/paper/last_backup.json``.
 
     A successful record keeps ``last_success_at`` / ``last_success_archive``.
     A failed attempt preserves the previous successful archive so freshness
     can still measure how far the last good backup has lagged.
+    ``recorded_at`` overrides the attempt timestamp; a restore uses the restored
+    archive's own creation time so freshness reflects the age of that snapshot.
     """
     from src.operations.paper_ops import write_json_atomic
 
     if status not in {"ok", "failed"}:
         raise ValueError(f"unknown backup record status {status!r}")
     previous = _read_backup_record(paths) or {}
-    now = datetime.now(UTC).isoformat(timespec="seconds")
+    now = recorded_at or datetime.now(UTC).isoformat(timespec="seconds")
     archive_s = str(archive) if archive is not None else None
     if status == "ok":
         last_success_at, last_success_archive = now, archive_s
