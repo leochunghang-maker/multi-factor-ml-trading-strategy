@@ -156,6 +156,13 @@ def record_step_failure(paths: PaperOpsPaths, step: str, exc: BaseException, run
         print(f"   warning: could not record workflow failure: {rec_exc}")
 
 
+def _is_default_paper_ops(paths: PaperOpsPaths) -> bool:
+    """True when ``paths`` is the checkout's own ``results/paper`` (not a test/alternate dir)."""
+    from src.config import PAPER_OPS_DIR
+
+    return Path(paths.root).resolve() == Path(PAPER_OPS_DIR).resolve()
+
+
 def run_step(
     results: list[StepResult],
     index: int,
@@ -176,7 +183,8 @@ def run_step(
         write_failure_status(f"{name} failed: {exc}")
         if paths is not None:
             record_step_failure(paths, name, exc, run_id=run_id)
-        log_event("step_failed", f"{name} failed: {exc}", level="ERROR", step=name)
+        if paths is None or _is_default_paper_ops(paths):
+            log_event("step_failed", f"{name} failed: {exc}", level="ERROR", step=name)
         print(f"   failed: {exc}")
         raise
 

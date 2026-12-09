@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-09. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-10. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -242,6 +242,20 @@ trading is local and simulated only. There is no live-money execution path.
   so they could overlap a scheduled run and back up or replace files mid-write. They now take
   the same lock and exit with code 3 (plus a `run_blocked` alert) if a run holds it; `verify`
   and `list` stay lock-free. Research numbers are unaffected.
+- **Tests no longer overwrite the local paper account:** the backup/restore CLI tests added in
+  `74c26b4` called `paper_backup.py restore --force` without a root, and the command resolves
+  `results/paper/`, `data/paper/` and `results/simulation/` against the working directory. Run from
+  the checkout, pytest therefore restored a dummy test archive (one ticker `AAA`, a one-row ledger)
+  over the operator-local paper account and left `last_backup.json` pointing at a deleted pytest
+  temp archive; the paper-data lock test also appended `run_blocked` alerts to the checkout's
+  `alerts.jsonl`, and a failed-step test appended to `results/operations/platform_events.jsonl`.
+  `paper_backup.py backup` / `restore` / `verify` / `list` now accept `--root DIR` (default: the
+  current directory, unchanged behaviour), which moves the paper state, the backup folder, the
+  backup record and the run lock under `DIR`. The tests pass a temporary `--root`, the paper-data
+  lock test points the paper ops directory at `tmp_path`, and a failed step is logged to the
+  structured event log only for the checkout's own `results/paper`. A session-scoped test guard
+  fails the run if any test changes files under `results/paper/`, `data/paper/`,
+  `results/simulation/`, `backups/` or `results/operations/`. Research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 

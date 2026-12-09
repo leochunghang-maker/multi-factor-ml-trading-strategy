@@ -7,6 +7,10 @@
     python scripts/paper_backup.py restore FILE --force   # safety backup of current state, then replace
     python scripts/paper_backup.py list
 
+--root DIR (backup / restore / verify / list) is the checkout that holds results/paper/,
+data/paper/, results/simulation/ and backups/paper/ (default: the current
+directory). Tests pass a temporary directory so they never touch the checkout.
+
 Covers results/paper/, data/paper/ and the top-level results/simulation/ broker state.
 """
 
@@ -46,14 +50,18 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("archive")
     r.add_argument("--force", action="store_true",
                    help="Replace existing paper state (a safety backup of it is written first).")
-    sub.add_parser("list", help="List archives under backups/paper/.")
+    lst = sub.add_parser("list", help="List archives under backups/paper/.")
+    root_help = ("Checkout holding the paper state (results/paper/, data/paper/, results/simulation/, "
+                 "backups/paper/) and the run lock (default: current directory).")
+    for sp in (b, v, r, lst):
+        sp.add_argument("--root", default=None, help=root_help)
     args = parser.parse_args(argv)
 
-    paths = PaperOpsPaths.default()
+    paths = ops_paths_for_root(getattr(args, "root", None))
     if args.command in ("backup", "restore"):
         # Same lock as the paper run: never back up or restore while a run is writing state.
         try:
-            with hold_paper_lock():
+            with hold_paper_lock(lock_settings_for_root(args.root)):
                 return _dispatch(args, paths)
         except LockHeld as exc:
             print(f"Not starting: {exc}", file=sys.stderr)
@@ -64,11 +72,34 @@ def main(argv: list[str] | None = None) -> int:
     return _dispatch(args, paths)
 
 
+def ops_paths_for_root(root: str | None) -> PaperOpsPaths:
+    """`results/paper` under `root` (the usual default layout when `root` is None)."""
+    if root is None:
+        return PaperOpsPaths.default()
+    from src.config import PAPER_OPS_DIR
+
+    return PaperOpsPaths(Path(root) / PAPER_OPS_DIR)
+
+
+def lock_settings_for_root(root: str | None) -> dict | None:
+    """Paper-daily settings with a relative lock path moved under `root`."""
+    if root is None:
+        return None
+    from src.operations.paper_daily import daily_settings
+
+    settings = daily_settings()
+    lock_path = Path(settings["lock_path"])
+    if not lock_path.is_absolute():
+        settings["lock_path"] = str(Path(root) / lock_path)
+    return settings
+
+
 def _dispatch(args: argparse.Namespace, paths: PaperOpsPaths) -> int:
+    root = args.root if args.root is not None else "."
     try:
         if args.command == "backup":
             try:
-                out, manifest = create_backup(args.out, force=args.force)
+                out, manifest = create_backup(args.out, root=root, force=args.force)
             except BackupError as exc:
                 record_backup_result(paths, "failed", message=str(exc))
                 raise_alert(paths, "backup_failed", str(exc), details={"reason": "backup_error"})
@@ -85,7 +116,7 @@ def _dispatch(args: argparse.Namespace, paths: PaperOpsPaths) -> int:
             print(f"OK: {args.archive} ({len(manifest['files'])} files, created {manifest['created_at']}, "
                   f"commit {manifest.get('git_commit') or 'unknown'})")
         elif args.command == "restore":
-            result = restore_backup(args.archive, force=args.force)
+            result = restore_backup(args.archive, root=root, force=args.force)
             print(f"Restored {result['restored_files']} files from {args.archive} "
                   f"(backup created {result['created_at']}).")
             if result["safety_backup"]:
@@ -93,7 +124,7 @@ def _dispatch(args: argparse.Namespace, paths: PaperOpsPaths) -> int:
             record_restored_backup(paths, args.archive, result)
             print("Next: make paper-status, then a paper run reconciles against the restored state.")
         else:
-            backups = list_backups()
+            backups = list_backups(root)
             print("\n".join(str(p) for p in backups) if backups else "No backups under backups/paper/.")
     except BackupError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

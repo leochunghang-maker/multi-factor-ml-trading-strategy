@@ -162,7 +162,7 @@ def _hold_lock(monkeypatch, lock_path: Path):
     return RunLock(lock_path).acquire()
 
 
-def test_restore_cli_repoints_the_backup_record(tmp_path, monkeypatch) -> None:
+def test_restore_cli_repoints_the_backup_record(tmp_path) -> None:
     from src.operations.paper_ops import PaperOpsPaths
 
     root = tmp_path / "repo"
@@ -173,8 +173,8 @@ def test_restore_cli_repoints_the_backup_record(tmp_path, monkeypatch) -> None:
     newer, manifest = create_backup(root / "backups/paper/newer.tar.gz", sources=SOURCES, root=root)
 
     cli = _load_script("paper_backup.py")
-    monkeypatch.setattr(cli.PaperOpsPaths, "default", classmethod(lambda cls: paths))
-    assert cli.main(["restore", str(newer), "--force"]) == 0
+    # --root keeps the restore (and its safety backup) inside tmp_path, not the checkout.
+    assert cli.main(["restore", str(newer), "--force", "--root", str(root)]) == 0
     record = json.loads(paths.last_backup.read_text())
     assert Path(record["last_success_archive"]) == newer
     assert record["last_success_at"] == manifest["created_at"]
@@ -192,11 +192,10 @@ def test_backup_and_restore_cli_respect_the_paper_lock(tmp_path, monkeypatch) ->
     before = _snapshot(root)
 
     cli = _load_script("paper_backup.py")
-    monkeypatch.setattr(cli.PaperOpsPaths, "default", classmethod(lambda cls: paths))
     holder = _hold_lock(monkeypatch, tmp_path / "daily.lock")
     try:
-        assert cli.main(["backup", "--out", str(root / "backups/paper/b.tar.gz")]) == LOCKED_EXIT_CODE
-        assert cli.main(["restore", str(archive), "--force"]) == LOCKED_EXIT_CODE
+        assert cli.main(["backup", "--out", str(root / "backups/paper/b.tar.gz"), "--root", str(root)]) == LOCKED_EXIT_CODE
+        assert cli.main(["restore", str(archive), "--force", "--root", str(root)]) == LOCKED_EXIT_CODE
         assert cli.main(["verify", str(archive)]) == 0  # read-only: no lock needed
     finally:
         holder.release()
@@ -207,7 +206,7 @@ def test_backup_and_restore_cli_respect_the_paper_lock(tmp_path, monkeypatch) ->
     assert {k: v for k, v in after.items() if k not in bookkeeping} == before
     assert [a["details"]["command"] for a in read_alerts(paths)] == ["backup", "restore"]
 
-    assert cli.main(["backup", "--out", str(root / "backups/paper/b.tar.gz")]) == 0
+    assert cli.main(["backup", "--out", str(root / "backups/paper/b.tar.gz"), "--root", str(root)]) == 0
     assert (root / "backups/paper/b.tar.gz").exists()
     assert not (tmp_path / "daily.lock").exists()
 
@@ -221,6 +220,11 @@ def test_paper_data_cli_respects_the_paper_lock(tmp_path, monkeypatch, capsys) -
 
     monkeypatch.setattr(data_loader, "refresh_paper_data", must_not_run)
     monkeypatch.setattr(data_loader, "seed_paper_data_from_research", must_not_run)
+    # The run_blocked alert and status refresh must land in tmp_path, not the checkout.
+    import src.operations.paper_ops as paper_ops
+
+    monkeypatch.setattr(paper_ops.PaperOpsPaths, "default",
+                        classmethod(lambda cls: paper_ops.PaperOpsPaths(tmp_path / "results" / "paper")))
     holder = _hold_lock(monkeypatch, tmp_path / "daily.lock")
     try:
         assert data_loader.main(["--paper"]) == LOCKED_EXIT_CODE
@@ -228,3 +232,5 @@ def test_paper_data_cli_respects_the_paper_lock(tmp_path, monkeypatch, capsys) -
     finally:
         holder.release()
     assert "Not starting" in capsys.readouterr().out
+    alerts = (tmp_path / "results" / "paper" / "alerts.jsonl").read_text().splitlines()
+    assert len(alerts) == 2 and all('"run_blocked"' in line for line in alerts)

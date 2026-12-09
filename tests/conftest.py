@@ -8,6 +8,8 @@ tests must not mutate the returned frames.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tests.network_guard import install as install_network_guard
@@ -48,3 +50,40 @@ def reported_book_constrained(reported_book):
             weights, daily_returns=load_factor_frame(DAILY_RETURNS_PATH), prices=prices, volumes=volumes),
         "without_vol": constrain_weight_history(weights, daily_returns=None, prices=prices, volumes=volumes),
     }
+
+
+# Operator-local paper state must never be written by the test suite. The
+# backup/restore CLI tests used to restore a dummy archive into the checkout
+# (root defaulted to the working directory), replacing results/paper/,
+# data/paper/ and the simulated broker state. Compare content hashes before and
+# after the session so a future leak fails the run instead of silently
+# replacing the local paper account.
+_CHECKOUT_STATE_DIRS = ("results/paper", "data/paper", "results/simulation", "backups", "results/operations")
+
+
+def _checkout_state_snapshot() -> dict[str, str]:
+    import hashlib
+
+    root = Path(__file__).resolve().parents[1]
+    snapshot: dict[str, str] = {}
+    for name in _CHECKOUT_STATE_DIRS:
+        base = root / name
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            if path.is_file():
+                snapshot[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return snapshot
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _checkout_paper_state_untouched():
+    before = _checkout_state_snapshot()
+    yield
+    after = _checkout_state_snapshot()
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    assert not changed, (
+        "tests changed operator-local paper state in the checkout: "
+        + ", ".join(changed)
+        + ". Point the command at a temporary directory (e.g. paper_backup.py --root TMP)."
+    )
