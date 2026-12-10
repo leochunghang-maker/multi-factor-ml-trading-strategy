@@ -18,6 +18,10 @@ Alert kinds:
                                          last good archive, if any, is kept.
 - ``tracking_breach``          (WARNING/ERROR) paper vs frictionless backtest gap
                                          beyond the fixed thresholds (paper_tracking).
+- ``paper_run_catchup``        (WARNING) a completed run skipped one or more NYSE
+                                         sessions since the previous completed run; the
+                                         gap is also stored as ``catchup`` in that run's
+                                         ``run.json``. One-time, not a health finding.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ ALERT_KINDS = {
     "run_failed": "ERROR",
     "backup_failed": "WARNING",
     "tracking_breach": "WARNING",
+    "paper_run_catchup": "WARNING",
 }
 
 

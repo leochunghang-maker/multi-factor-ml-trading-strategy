@@ -25,7 +25,8 @@ Layout (``results/paper/``, gitignored operator-local state)::
                                  interval between runs (src/operations/paper_tracking.py)
     runs/<date>/targets.csv, prices.csv   implemented signal file and the run's prices
     alerts.jsonl                 local alerts: gate block, reconciliation mismatch,
-                                 drawdown halt (src/operations/paper_alerts.py)
+                                 drawdown halt, catch-up after skipped sessions
+                                 (src/operations/paper_alerts.py)
     status.md / status.json      summary written by ``make paper-status`` and after
                                  every run or alert (src/operations/paper_status.py)
 
@@ -614,6 +615,11 @@ def run_paper_day(
             "cash_end": end["cash"],
             "snapshot": {k: v for k, v in snapshot.items() if not isinstance(v, (list, dict))},
         }
+        # Catch-up: the run folder for ``day`` is still the old one here (replace) or absent
+        # (new run), so only dates strictly before ``day`` count as the previous run.
+        catchup = paper_run_catchup(paths, day)
+        if catchup is not None:
+            meta["catchup"] = catchup
         write_json_atomic(staging / "run.json", meta)
         shutil.rmtree(current_backup, ignore_errors=True)
 
@@ -647,6 +653,21 @@ def run_paper_day(
             "rebalance skipped (book frozen) for this signal date",
             signal_date=day, run_id=run_id, log=log,
             details={"drawdown": snapshot.get("drawdown"), "nav": snapshot.get("portfolio_value")},
+        )
+
+    if catchup is not None and action == "run":
+        # One-time alert per new signal date: a --force replacement of the same date
+        # rewrites run.json (with the same catchup) but does not alert again.
+        n = int(catchup["sessions_skipped"])
+        word = "session" if n == 1 else "sessions"
+        raise_alert(
+            paths, "paper_run_catchup",
+            f"Paper run for signal date {day} caught up after previous completed signal date "
+            f"{catchup['previous_signal_date']} ({n} NYSE {word} skipped: "
+            f"{_format_missed([_as_date(d) for d in catchup['skipped_sessions']])}). This run marks only "
+            f"{day}; the skipped sessions stay unmarked in the journal and remain listed as missed in "
+            "the weekly reviews for their weeks.",
+            signal_date=day, run_id=run_id, log=log, details=dict(catchup),
         )
 
     data_status = (data_gate or {}).get("status", "UNKNOWN")
@@ -829,6 +850,35 @@ def _format_missed(days: list[date], limit: int = 5) -> str:
     return shown
 
 
+def paper_run_catchup(paths: PaperOpsPaths, signal_date) -> dict[str, Any] | None:
+    """Gap between the previous completed paper run and ``signal_date``, if any.
+
+    Returns ``{"previous_signal_date", "sessions_skipped", "skipped_sessions"}`` when one or
+    more NYSE sessions lie strictly between the latest completed signal date before
+    ``signal_date`` and ``signal_date`` itself; ``None`` for a first run or a run on the next
+    session. Call before the run folder for ``signal_date`` is written (or rely on the
+    strict "before" filter, which also handles a --force replacement of that date).
+    """
+    from src.data.market_calendar import trading_days
+
+    day = _as_date(signal_date)
+    earlier = [d for d in completed_signal_dates(paths) if d < day]
+    if not earlier:
+        return None
+    previous = earlier[-1]
+    start, end = previous + timedelta(days=1), day - timedelta(days=1)
+    if end < start:
+        return None
+    skipped = [ts.date() for ts in trading_days(start, end)]
+    if not skipped:
+        return None
+    return {
+        "previous_signal_date": previous.isoformat(),
+        "sessions_skipped": len(skipped),
+        "skipped_sessions": [d.isoformat() for d in skipped],
+    }
+
+
 def paper_run_freshness(
     paths: PaperOpsPaths | None = None,
     *,
@@ -843,7 +893,10 @@ def paper_run_freshness(
     half a five-session week without marking the book) is ERROR so
     ``paper-status --strict`` fails. Not written to alerts.jsonl; the finding
     clears once a later run (or a skip of an already-completed date) brings the
-    journal current.
+    journal current. That later run marks only the latest closed session: sessions skipped
+    in between stay unmarked in the journal. The catch-up gap is recorded once, as a
+    ``catchup`` object in that run's ``run.json`` and a one-time ``paper_run_catchup``
+    WARNING in alerts.jsonl (see ``paper_run_catchup``), not as a persistent finding here.
     """
     from src.data.market_calendar import trading_days_between
 
@@ -877,7 +930,9 @@ def paper_run_freshness(
     message = (
         f"Latest completed paper run is {latest.isoformat()}; last closed NYSE session is "
         f"{closed.isoformat()} ({lag} {session_word} behind, missed {missed_text}). "
-        "Run `make paper-daily` to mark the book through the last close."
+        "Run `make paper-daily` to mark the book for the latest closed session only; earlier missed "
+        "sessions stay unmarked in the journal and remain listed as missed in the weekly reviews for "
+        "their weeks."
     )
     payload.update({
         "sessions_behind": lag,

@@ -73,6 +73,9 @@ def build_paper_status(paths=None, recent_alerts: int = 10, journal_rows: int = 
         if SEVERITY_RANK[item["severity"]] > SEVERITY_RANK[overall]:
             overall = item["severity"]
     runs = completed_runs(paths)
+    latest_catchup = None
+    if runs:
+        latest_catchup = (_read_json(paths.run_dir(runs[-1]) / "run.json") or {}).get("catchup") or None
     return {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "overall_status": overall,
@@ -80,6 +83,7 @@ def build_paper_status(paths=None, recent_alerts: int = 10, journal_rows: int = 
         "completed_runs": len(runs),
         "first_run": runs[0] if runs else None,
         "latest_run": latest,
+        "latest_run_catchup": latest_catchup,
         "run_freshness": freshness,
         "backup_freshness": backup,
         "last_gate": _read_json(paths.gate),
@@ -129,6 +133,19 @@ def render_paper_status(status: dict[str, Any]) -> str:
         )
     else:
         lines.append("- Latest run: none")
+    catchup = status.get("latest_run_catchup") or {}
+    skipped = int(catchup.get("sessions_skipped") or 0)
+    if skipped > 0:
+        word = "session" if skipped == 1 else "sessions"
+        skipped_dates = [str(d) for d in catchup.get("skipped_sessions") or []]
+        shown = ", ".join(skipped_dates[:5]) + (f" and {len(skipped_dates) - 5} more" if len(skipped_dates) > 5 else "")
+        latest_day_c = ((status.get("run_freshness") or {}).get("latest_signal_date")
+                       or (status.get("latest_run") or {}).get("signal_date") or "the latest run")
+        lines.append(
+            f"- Catch-up: latest run {latest_day_c} followed previous completed signal date "
+            f"{catchup.get('previous_signal_date')} after {skipped} skipped NYSE {word} ({shown}); "
+            "those sessions stay unmarked in the journal"
+        )
     freshness = status.get("run_freshness") or {}
     closed = freshness.get("last_closed_session")
     latest_day = freshness.get("latest_signal_date")

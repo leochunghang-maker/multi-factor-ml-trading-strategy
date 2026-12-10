@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-10. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-11. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -256,6 +256,19 @@ trading is local and simulated only. There is no live-money execution path.
   structured event log only for the checkout's own `results/paper`. A session-scoped test guard
   fails the run if any test changes files under `results/paper/`, `data/paper/`,
   `results/simulation/`, `backups/` or `results/operations/`. Research numbers are unaffected.
+
+- **A paper run that catches up after missed sessions records the gap:** the stale-run finding
+  told the operator to run `make paper-daily` to mark the book through the last close, but one
+  run only writes a journal and ledger row for its own signal date. After the jump the stale
+  finding cleared, and nothing recorded that sessions in between had been skipped. A completed
+  run that follows one or more NYSE sessions without a completed run now stores a `catchup`
+  object in its `run.json` (previous completed signal date, number of skipped sessions and the
+  dates) and raises one `paper_run_catchup` WARNING in `alerts.jsonl`. `make paper-status` notes
+  the catch-up under the latest run. It is not a persistent health finding; a first run and a
+  `--force` replacement of the same date raise no catch-up alert. The stale-run message now says
+  that one run marks only the latest closed session and that earlier missed sessions stay
+  unmarked in the journal and remain listed as missed in the weekly reviews for their weeks.
+  Stale-run thresholds and severities are unchanged. Research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 
