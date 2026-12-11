@@ -79,7 +79,9 @@ partial intraday bar is rejected.
 lock → data refresh → data gate → paper day → rotating backup (keeps
 the newest `paper_trading.backup_keep` `paper-daily-*.tar.gz`; manual and `pre-restore-*`
 backups are never pruned) → status → weekly review → unlock. The backup runs before
-status and the weekly review, so both describe the backup written in the same run. A failed backup is recorded and shown in status; the paper-run exit code is unchanged. Exit codes: 0 ok or already done, 1 failed, 2 blocked
+status and the weekly review, so both describe the backup written in the same run. The weekly
+review step also rewrites the reviews of the earlier ISO weeks since the first completed run, so
+weeks without a run list their missed sessions. A failed backup is recorded and shown in status; the paper-run exit code is unchanged. Exit codes: 0 ok or already done, 1 failed, 2 blocked
 (see `results/paper/status.md`), 3 another run holds the lock. Nothing is sent anywhere; check
 `make paper-status`, `results/paper/alerts.jsonl` and `results/operations/platform_events.jsonl`.
 

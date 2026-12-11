@@ -8,6 +8,10 @@ Weeks are ISO weeks (Monday-Sunday). Runs are assigned by signal date; alerts
 and gate checks by the UTC date of their timestamp. PnL for the week is the
 change from the last NAV before the week (or the first run's starting NAV) to
 the last NAV in the week, so it includes costs.
+
+``write_weekly_reviews`` also rewrites the reviews of earlier ISO weeks (from
+the account's first completed run up to the reviewed week), so a week in which
+no run happened still gets a review that lists its missed sessions.
 """
 
 from __future__ import annotations
@@ -200,10 +204,14 @@ def render_weekly_review(r: dict[str, Any]) -> str:
         lines += ["", "## Missed sessions", "", "None."]
     backup = r.get("backup") or {}
     backup_findings = backup.get("findings") or []
-    if backup_findings:
+    # A review rewritten after its week has passed is built from the backup record
+    # as it is now, which says nothing about that past week: leave the section out.
+    if r.get("backfilled"):
+        backup_findings = []
+    elif backup_findings:
         lines += ["", "## Backup", ""]
-        lines += [f"- **{s}** `{c}`: {m}" for s, c, m in backup_findings]
-    elif backup.get("last_success_session"):
+        lines += [f"- **{s_}** `{c}`: {m}" for s_, c, m in backup_findings]
+    elif backup.get("last_success_session") and not r.get("backfilled"):
         lines += [
             "", "## Backup", "",
             f"Latest successful backup covers NYSE session {backup['last_success_session']} "
@@ -216,12 +224,59 @@ def render_weekly_review(r: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def write_weekly_review(paths=None, week_of=None) -> tuple[Path, dict[str, Any]]:
-    from src.operations.paper_ops import PaperOpsPaths, write_json_atomic, write_text_atomic
+def _write_review(paths, review: dict[str, Any]) -> Path:
+    from src.operations.paper_ops import write_json_atomic, write_text_atomic
 
-    paths = paths or PaperOpsPaths.default()
-    review = build_weekly_review(paths, week_of)
     base = paths.reviews / f"weekly-{review['week']}"
     write_json_atomic(base.with_suffix(".json"), review)
     write_text_atomic(base.with_suffix(".md"), render_weekly_review(review))
-    return base.with_suffix(".md"), review
+    return base.with_suffix(".md")
+
+
+def write_weekly_review(paths=None, week_of=None) -> tuple[Path, dict[str, Any]]:
+    from src.operations.paper_ops import PaperOpsPaths
+
+    paths = paths or PaperOpsPaths.default()
+    review = build_weekly_review(paths, week_of)
+    return _write_review(paths, review), review
+
+
+def earlier_review_weeks(paths, week_of=None) -> list[date]:
+    """Mondays of the ISO weeks from the first completed run's week up to (not including) the reviewed week."""
+    from src.operations.paper_ops import first_completed_signal_date
+
+    first = first_completed_signal_date(paths)
+    if first is None:
+        return []
+    target, _ = week_bounds(week_of)
+    start, _ = week_bounds(first)
+    weeks = []
+    while start < target:
+        weeks.append(start)
+        start += timedelta(days=7)
+    return weeks
+
+
+def write_weekly_reviews(paths=None, week_of=None, last_closed=None) -> tuple[Path, dict[str, Any], list[Path]]:
+    """Write the reviewed week's review and rewrite the reviews of the earlier ISO weeks.
+
+    ``make paper-daily`` and ``make paper-review`` used to write only the reviewed
+    (normally current) week. A week in which the scheduled run never happened got
+    no review at all, yet the stale-run note and the catch-up record say that
+    missed sessions "remain listed as missed in the weekly reviews for their
+    weeks". Each earlier week from the account's first completed run is rebuilt
+    from the journal, alerts and gate history, so its missed sessions are listed.
+    Returns ``(reviewed week's .md path, that review, earlier .md paths)``.
+    """
+    from src.operations.paper_ops import PaperOpsPaths
+
+    paths = paths or PaperOpsPaths.default()
+    review = build_weekly_review(paths, week_of, last_closed=last_closed)
+    path = _write_review(paths, review)
+    earlier: list[Path] = []
+    for monday in earlier_review_weeks(paths, week_of):
+        past = build_weekly_review(paths, monday, last_closed=last_closed)
+        past["backfilled"] = True
+        past.pop("backup", None)  # current backup record, not that week's
+        earlier.append(_write_review(paths, past))
+    return path, review, earlier

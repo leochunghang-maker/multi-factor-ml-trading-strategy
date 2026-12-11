@@ -275,10 +275,78 @@ def test_paper_daily_review_describes_the_backup_written_in_the_same_run(tmp_pat
     run_paper_daily(_fake_run_paper(tmp_path), [], paths=paths, settings=_settings(tmp_path),
                     backup_sources=["results/paper/"], backup_root=tmp_path, log=lambda _: None)
 
-    reviews = list(paths.reviews.glob("weekly-*.md"))
-    assert len(reviews) == 1
-    text = reviews[0].read_text()
+    # Earlier weeks since the ledger's first date are rewritten too; the reviewed
+    # (current) week is the one review that is not marked backfilled.
+    current = [j for j in paths.reviews.glob("weekly-*.json") if "backfilled" not in json.loads(j.read_text())]
+    assert len(current) == 1
+    text = current[0].with_suffix(".md").read_text()
     assert "paper_backup_stale" not in text
     assert "Latest successful backup covers NYSE session" in text
     assert "Backup freshness" in paths.status_md.read_text()
     assert "paper_backup_stale" not in paths.status_md.read_text()
+
+
+def _journal_row(signal_date: str, nav: float) -> dict:
+    return {"signal_date": signal_date, "nav_end": nav, "pnl_since_previous": 0.0, "turnover": 0.0,
+            "trades_filled": 0, "orders_rejected": 0, "drawdown": 0.0, "drawdown_halted": False,
+            "capacity_clipped_positions": 0, "order_adv_clips": 0, "reconciliation_status": "OK", "forced": False}
+
+
+def test_weekly_reviews_rewrite_earlier_weeks_so_missed_sessions_are_listed(tmp_path) -> None:
+    """Weeks without any run get no review from the run itself; rewriting them lists their missed sessions."""
+    from src.operations.paper_review import earlier_review_weeks, write_weekly_reviews
+
+    paths = PaperOpsPaths(tmp_path / "paper")
+    paths.root.mkdir(parents=True)
+    # Runs on Fri 2026-11-06 and, after a gap, on Mon 2026-11-30 (catch-up).
+    pd.DataFrame([_journal_row("2026-11-06", 100_000.0), _journal_row("2026-11-30", 99_000.0)]).to_csv(
+        paths.journal_csv, index=False)
+    # W46 was reviewed while it was current, before the rest of that week was missed.
+    stale_path, _ = write_weekly_review(paths, "2026-11-09")
+    stale_path.write_text("stale review written mid-week\n")
+
+    assert [str(d) for d in earlier_review_weeks(paths, "2026-11-30")] == ["2026-11-02", "2026-11-09", "2026-11-16",
+                                                                        "2026-11-23"]
+    path, review, earlier = write_weekly_reviews(paths, "2026-11-30", last_closed="2026-12-04")
+    assert path.name == "weekly-2026-W49.md" and review["signal_dates"] == ["2026-11-30"]
+    assert [p.name for p in earlier] == ["weekly-2026-W45.md", "weekly-2026-W46.md", "weekly-2026-W47.md",
+                                         "weekly-2026-W48.md"]
+    w46 = json.loads((paths.reviews / "weekly-2026-W46.json").read_text())
+    assert w46["backfilled"] is True and "backup" not in w46
+    # Sessions after the first completed run (2026-11-06) and through the last closed session.
+    assert w46["missed_sessions"] == ["2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"]
+    text = stale_path.read_text()
+    assert "stale review" not in text
+    assert "## Missed sessions\n\n2026-11-09, 2026-11-10, 2026-11-11, 2026-11-12, 2026-11-13" in text
+    w47 = json.loads((paths.reviews / "weekly-2026-W47.json").read_text())
+    assert w47["runs"] == 0 and len(w47["missed_sessions"]) == 5
+    # The first week lists only sessions after the first run.
+    w45 = json.loads((paths.reviews / "weekly-2026-W45.json").read_text())
+    assert w45["missed_sessions"] == []
+    # The reviewed week itself keeps the normal (not backfilled) form.
+    assert "backfilled" not in json.loads(path.with_suffix(".json").read_text())
+
+
+def test_weekly_reviews_without_completed_runs_write_only_the_reviewed_week(tmp_path) -> None:
+    from src.operations.paper_review import write_weekly_reviews
+
+    paths = PaperOpsPaths(tmp_path / "paper")
+    path, _, earlier = write_weekly_reviews(paths, "2026-11-30", last_closed="2026-12-04")
+    assert earlier == [] and [p.name for p in paths.reviews.glob("weekly-*.md")] == [path.name]
+
+
+def test_backfilled_review_omits_the_current_backup_state(tmp_path) -> None:
+    from src.operations.paper_backup import create_backup, record_backup_result
+    from src.operations.paper_review import write_weekly_reviews
+
+    paths = PaperOpsPaths(tmp_path / "results/paper")
+    paths.root.mkdir(parents=True)
+    pd.DataFrame([_journal_row("2026-11-06", 100_000.0)]).to_csv(paths.journal_csv, index=False)
+    archive, _ = create_backup(tmp_path / "backups/paper/paper-daily-20261109T000000Z.tar.gz",
+                               sources=["results/paper/"], root=tmp_path)
+    record_backup_result(paths, "ok", archive=archive)
+
+    path, _, earlier = write_weekly_reviews(paths, "2026-11-23", last_closed="2026-11-27")
+    assert "## Backup" in path.read_text()
+    assert earlier and all("## Backup" not in p.read_text() for p in earlier)
+    assert all("Simulated paper trading only." in p.read_text() for p in earlier)

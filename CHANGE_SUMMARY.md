@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-11. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-12. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -269,6 +269,17 @@ trading is local and simulated only. There is no live-money execution path.
   that one run marks only the latest closed session and that earlier missed sessions stay
   unmarked in the journal and remain listed as missed in the weekly reviews for their weeks.
   Stale-run thresholds and severities are unchanged. Research numbers are unaffected.
+
+- **Weekly reviews of earlier weeks are rewritten, so missed sessions are listed:** `make paper-daily`
+  and `make paper-review` wrote only the reviewed (normally current) week's review. A week in which the
+  scheduled run never happened therefore got no review, and a week reviewed mid-week kept that snapshot.
+  The stale-run note and the catch-up record (`7206577`) say that missed sessions "remain listed as
+  missed in the weekly reviews for their weeks", which was not true for such weeks; on this checkout the
+  only review was `weekly-2026-W46`, written on 2026-11-09 with no missed sessions, while every session
+  since has been missed. Both commands now also rewrite the review of every earlier ISO week from the
+  account's first completed run up to the reviewed week, rebuilt from the journal, alerts and gate
+  history. A rewritten earlier week leaves out the backup section, because the backup record describes
+  the account now, not that week. Paper state, thresholds and research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 

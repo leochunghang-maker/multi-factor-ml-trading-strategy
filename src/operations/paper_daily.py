@@ -2,7 +2,8 @@
 
 Order: take the lock -> paper run (refresh -> data gate -> paper day, via
 scripts/run_daily_paper_trading.py) -> rotating backup (keep the newest N
-``paper-daily-*`` archives) -> status summary -> weekly review -> release the lock.
+``paper-daily-*`` archives) -> status summary -> weekly review
+(plus a rewrite of the earlier weeks' reviews) -> release the lock.
 Backup, status and review are written even when the run was blocked, so the
 operator sees why. The backup comes before status and the review so both
 describe the backup this run just wrote, not the previous one. Simulated paper
@@ -78,7 +79,7 @@ def run_paper_daily(
 ) -> dict[str, Any]:
     from src.operations.paper_backup import BackupError, create_backup, prune_backups, record_backup_result
     from src.operations.paper_ops import PaperOpsPaths
-    from src.operations.paper_review import write_weekly_review
+    from src.operations.paper_review import write_weekly_reviews
     from src.operations.paper_status import write_paper_status
 
     paths = paths or PaperOpsPaths.default()
@@ -134,9 +135,11 @@ def run_paper_daily(
         log(f"paper status {status['overall_status']} -> {paths.status_md}")
 
         log("== weekly review ==")
-        review_path, _ = write_weekly_review(paths, week_of)
+        review_path, _, earlier = write_weekly_reviews(paths, week_of)
         result["review"] = str(review_path)
-        log(f"weekly review -> {review_path}")
+        result["reviews_rewritten"] = [str(p) for p in earlier]
+        log(f"weekly review -> {review_path}"
+            + (f" (rewrote {len(earlier)} earlier week(s))" if earlier else ""))
 
     finally:
         lock.release()
