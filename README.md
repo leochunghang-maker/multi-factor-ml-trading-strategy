@@ -355,8 +355,9 @@ python scripts/paper_backup.py verify backups/paper/paper-backup-<UTC>.tar.gz
 ```
 
 Scheduling examples (cron and a systemd timer; not installed by this repo) are in
-`docs/operational_workflow.md`. The dashboard's "Paper Account" tab shows `status.json`, the
-journal NAV and recent alerts (read-only).
+`docs/operational_workflow.md`. The dashboard's "Paper Account" tab shows the current paper status (recomputed read-only
+from `results/paper/`, like `make paper-status`, not the last written `status.json`), the
+journal NAV and recent alerts.
 
 Paper refreshes run yfinance without its progress bar and do not request excluded symbols
 (BK), so paper logs show one summary line per file instead of the download bar. Staging
@@ -1057,7 +1058,7 @@ pytest -q
 instead of piling up (a third-party warning that cannot be fixed gets a narrow, commented
 `ignore:` line there). Pytest also blocks outbound internet access (socket, urllib, requests,
 and curl_cffi / yfinance) so a test cannot quietly download prices; loopback and Unix sockets
-still work. Status on 2026-12-08: 403 passed, 0 warnings; `python
+still work. Status on 2026-12-15: 428 passed, 0 warnings; `python
 scripts/run_smoke_tests.py` also runs the suite plus the doc-metric check.
 
 ## Recruiting-Relevant Skills Demonstrated

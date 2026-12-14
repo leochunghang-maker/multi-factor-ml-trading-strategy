@@ -18,12 +18,32 @@ def deep_update(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
+# src/operations/configuration.py -> src -> repository root
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _config_file(path: str | Path) -> Path:
+    """Resolve a relative config path against the working directory, else the repository root.
+
+    The default paths are relative (``config/platform_config.json``). Resolved
+    against the working directory only, a command or the dashboard started from
+    another directory failed with FileNotFoundError even though the checkout's
+    config exists. A file that exists relative to the working directory still
+    wins, so running from the checkout root is unchanged.
+    """
+    candidate = Path(path)
+    if candidate.is_absolute() or candidate.exists():
+        return candidate
+    rooted = _PROJECT_ROOT / candidate
+    return rooted if rooted.exists() else candidate
+
+
 def load_platform_config(
     default_path: str = PLATFORM_CONFIG_PATH,
     local_path: str = LOCAL_PLATFORM_CONFIG_PATH,
 ) -> dict[str, Any]:
-    default = json.loads(Path(default_path).read_text())
-    local = Path(local_path)
+    default = json.loads(_config_file(default_path).read_text())
+    local = _config_file(local_path)
     if local.exists():
         # Local overrides let an operator change costs or thresholds without
         # editing code. Keeping overrides separate improves deployment hygiene.

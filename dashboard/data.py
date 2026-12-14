@@ -96,8 +96,7 @@ def load_position_snapshot() -> pd.DataFrame:
     return read_csv(SIMULATION_DIR / "latest_position_snapshot.csv", ["timestamp"])
 
 
-def load_paper_status() -> dict:
-    """results/paper/status.json written by the paper runner / make paper-status ({} if absent)."""
+def _saved_paper_status() -> dict:
     import json
 
     path = PAPER_DIR / "status.json"
@@ -105,6 +104,30 @@ def load_paper_status() -> dict:
         return json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
+
+
+def load_paper_status() -> dict:
+    """Current simulated paper account status, recomputed without writing ({} if there is no account).
+
+    ``results/paper/status.json`` is a snapshot written by the last paper run,
+    gate decision, alert or ``make paper-status``. Run and backup freshness are
+    measured against the last closed NYSE session, so a snapshot left behind
+    while scheduled runs were missed kept showing the old status and lag (for
+    example OK) until someone rewrote it, while ``make health`` recomputed the
+    findings. The tab now builds the same summary ``make paper-status`` would
+    write, from the local paper files, and writes nothing. If that fails, or the
+    paper directory is absent, the saved snapshot is shown instead.
+    """
+    saved = _saved_paper_status()
+    if not PAPER_DIR.is_dir():
+        return saved
+    try:
+        from src.operations.paper_ops import PaperOpsPaths
+        from src.operations.paper_status import build_paper_status
+
+        return build_paper_status(PaperOpsPaths(PAPER_DIR))
+    except Exception:  # keep the read-only view rendering with the last written snapshot
+        return saved
 
 
 def load_paper_journal() -> pd.DataFrame:

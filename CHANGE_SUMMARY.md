@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-12. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-15. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -280,6 +280,19 @@ trading is local and simulated only. There is no live-money execution path.
   account's first completed run up to the reviewed week, rebuilt from the journal, alerts and gate
   history. A rewritten earlier week leaves out the backup section, because the backup record describes
   the account now, not that week. Paper state, thresholds and research numbers are unaffected.
+
+- **The dashboard Paper Account tab shows the current status, not the last written snapshot:** the tab
+  read `results/paper/status.json`, which is only rewritten by a paper run, gate decision, alert or
+  `make paper-status`. Run and backup freshness are measured against the last closed NYSE session, so
+  when scheduled runs stopped, the snapshot kept its old overall status and lag until someone rewrote
+  it, while `make health` recomputed the findings. The tab now builds the same summary
+  `make paper-status` would write from the local paper files, without writing anything; if that fails
+  it falls back to the saved snapshot, and a checkout with no `results/paper/` still shows the empty
+  state. Separately, `load_platform_config` resolved `config/platform_config.json` against the working
+  directory only, so the dashboard or a command started from another directory failed with
+  FileNotFoundError. A relative config path that does not exist in the working directory now falls
+  back to the repository root; a file in the working directory still wins. Paper state, thresholds
+  and research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 
