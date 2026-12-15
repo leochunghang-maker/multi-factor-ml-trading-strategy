@@ -319,3 +319,73 @@ def test_restore_record_points_at_the_restored_archive(tmp_path: Path) -> None:
     assert updated["status"] == "ok"
     assert Path(updated["last_success_archive"]) == newer
     assert updated["last_success_at"] == manifest["created_at"]
+
+
+def _account(root: Path) -> PaperOpsPaths:
+    paths = PaperOpsPaths(root / "results/paper")
+    paths.root.mkdir(parents=True, exist_ok=True)
+    (paths.root / "ledger.csv").write_text("signal_date\n2026-11-06\n")
+    return paths
+
+
+def test_archives_without_a_backup_record_are_a_warning(tmp_path: Path) -> None:
+    """Archives exist but last_backup.json does not: freshness used to be silently skipped."""
+    root = tmp_path / "repo"
+    paths = _account(root)
+    archive, _ = create_backup(root / "backups/paper/paper-daily-20261109T171338Z.tar.gz",
+                               sources=["results/paper/"], root=root)
+    assert not paths.last_backup.exists()
+
+    info = paper_backup_freshness(paths, last_closed="2026-12-02", root=root)
+    assert info["status"] == "WARNING"
+    assert [c for _s, c, _m in info["findings"]] == ["paper_backup_unrecorded"]
+    assert info["findings"][0][0] == "WARNING"
+    assert info["unrecorded_archives"] == [str(archive)]
+    # The archive is listed, not adopted as the recorded recover point.
+    assert info["last_success_archive"] is None and not paths.last_backup.exists()
+
+    checks = [c for _s, c, _m in paper_health_findings(paths, last_closed="2026-12-02")]
+    # health resolves the backup folder from the paper directory, not the working directory
+    assert "paper_backup_unrecorded" in checks
+
+    rendered = render_paper_status({
+        **build_paper_status(paths),
+        "backup_freshness": info,
+        "run_freshness": {},
+    })
+    assert "- Backup freshness: no backup record, but 1 archive exist" in rendered
+    assert "paper_backup_unrecorded" in rendered
+
+    review = build_weekly_review(paths, "2026-12-02", last_closed="2026-12-02")
+    assert "paper_backup_unrecorded" in render_weekly_review(review)
+
+
+def test_no_record_and_no_archives_stays_silent(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    paths = _account(root)
+    (root / "backups/paper").mkdir(parents=True)
+    (root / "backups/paper/notes.txt").write_text("not an archive")
+    info = paper_backup_freshness(paths, last_closed="2026-12-02", root=root)
+    assert info["status"] == "NONE" and info["findings"] == []
+
+
+def test_unreadable_backup_record_is_a_warning(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    paths = _account(root)
+    paths.last_backup.write_text("{not json")
+    info = paper_backup_freshness(paths, last_closed="2026-12-02", root=root)
+    assert info["status"] == "WARNING"
+    assert [c for _s, c, _m in info["findings"]] == ["paper_backup_record_unreadable"]
+    assert paths.last_backup.read_text() == "{not json"
+
+
+def test_recorded_backup_is_unaffected_by_other_archives(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    paths = _account(root)
+    archive, _ = create_backup(root / "backups/paper/paper-daily-20261202T220000Z.tar.gz",
+                               sources=["results/paper/"], root=root)
+    record_backup_result(paths, "ok", archive=archive, recorded_at=WED_AFTER_CLOSE)
+    create_backup(root / "backups/paper/pre-restore-20261203T000000Z-abcdef.tar.gz",
+                  sources=["results/paper/"], root=root)
+    info = paper_backup_freshness(paths, last_closed="2026-12-02", root=root)
+    assert info["status"] == "OK" and info["findings"] == []

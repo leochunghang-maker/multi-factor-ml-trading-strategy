@@ -165,7 +165,24 @@ def render_paper_status(status: dict[str, Any]) -> str:
                 f"last closed NYSE session {closed}"
             )
     backup = status.get("backup_freshness") or {}
-    if backup.get("last_attempt_status") or backup.get("last_success_at"):
+    unrecorded = next(
+        (c for _s, c, _m in (backup.get("findings") or [])
+         if c in ("paper_backup_unrecorded", "paper_backup_record_unreadable")),
+        None,
+    )
+    if unrecorded == "paper_backup_unrecorded":
+        count = len(backup.get("unrecorded_archives") or [])
+        noun, verb = ("archive", "exists") if count == 1 else ("archives", "exist")
+        lines.append(
+            f"- Backup freshness: no backup record, but {count} {noun} {verb} under the backup folder; "
+            "backup freshness and integrity are not checked. Run `make paper-backup` or `make paper-daily`."
+        )
+    elif unrecorded == "paper_backup_record_unreadable":
+        lines.append(
+            "- Backup freshness: the backup record is not readable; backup freshness and integrity "
+            "are not checked. Run `make paper-backup` or `make paper-daily`."
+        )
+    elif backup.get("last_attempt_status") or backup.get("last_success_at"):
         closed_b = backup.get("last_closed_session")
         success_session = backup.get("last_success_session")
         attempt = backup.get("last_attempt_status")

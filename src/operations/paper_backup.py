@@ -339,6 +339,39 @@ def _read_backup_record(paths) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else {}
 
 
+def _record_state(paths) -> str:
+    """``missing``, ``unreadable`` (present but not a JSON object) or ``present``."""
+    path = backup_record_path(paths)
+    if not path.exists():
+        return "missing"
+    try:
+        payload = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return "unreadable"
+    return "present" if isinstance(payload, dict) else "unreadable"
+
+
+def backup_dir_for(paths, root: str | Path = ".") -> Path:
+    """``backups/paper`` of the checkout that holds ``paths`` (``results/paper``).
+
+    The default layout keeps the paper state at ``<checkout>/results/paper``, so the
+    checkout is two levels up, which also works when the command or the dashboard
+    runs from another working directory. Any other layout (tests use
+    ``<tmp>/paper``) looks for ``backups/paper`` next to the paper directory, so a
+    temporary account never picks up the checkout's own archives through ``root``.
+    """
+    ops = Path(paths.root)
+    if ops.name == "paper" and ops.parent.name == "results":
+        return ops.parent.parent / DEFAULT_BACKUP_DIR
+    return ops.parent / DEFAULT_BACKUP_DIR
+
+
+def unrecorded_backup_archives(paths, root: str | Path = ".") -> list[Path]:
+    """Archives under the checkout's ``backups/paper/`` (read-only listing)."""
+    base = backup_dir_for(paths, root)
+    return sorted(base.glob("*.tar.gz")) if base.is_dir() else []
+
+
 def record_backup_result(
     paths,
     status: str,
@@ -436,7 +469,10 @@ def paper_backup_freshness(
 ) -> dict[str, Any]:
     """Compare the last successful paper backup with the last closed NYSE session.
 
-    No record (backup system never used on this machine) is silent. A failed
+    No record and no archive under ``backups/paper/`` (backup system never used
+    on this machine) is silent. No record while archives exist is a WARNING
+    (``paper_backup_unrecorded``), and an unreadable record is a WARNING
+    (``paper_backup_record_unreadable``). A failed
     last attempt is a WARNING (``paper_backup_failed``). One or two sessions
     since the last good backup use ``stale_backup_severity`` (default WARNING);
     three or more (``stale_backup_error_after_sessions``, fixed a priori as
@@ -473,7 +509,7 @@ def paper_backup_freshness(
         "record": record,
     }
     if not record:
-        return payload
+        return _unrecorded_backup_findings(paths, root, payload, record)
 
     payload["last_attempt_at"] = record.get("created_at")
     payload["last_attempt_status"] = record.get("status")
@@ -549,4 +585,47 @@ def paper_backup_freshness(
         worst = "ERROR" if any(s == "ERROR" for s, _, _ in findings) else "WARNING"
         payload["status"] = worst
     payload["findings"] = findings
+    return payload
+
+
+def _unrecorded_backup_findings(paths, root, payload: dict[str, Any], record) -> dict[str, Any]:
+    """Findings when ``last_backup.json`` is absent or unreadable.
+
+    ``record`` is None (no file) or {} (unreadable). No record and no archive is a
+    machine that never used the backup commands: silent. No record while archives
+    exist under ``backups/paper/`` is ``paper_backup_unrecorded``: the freshness,
+    missing and corrupt checks all read the record, so they were silently skipped
+    even though backups had been written (for example after restoring an archive
+    written before ``last_backup.json`` existed). An unreadable record is
+    ``paper_backup_record_unreadable``. Both are WARNING. The archives are only
+    listed, not adopted as the recover point: ``pre-restore-*`` safety copies and
+    archives of other states may sit in the same folder.
+    """
+    state = _record_state(paths)
+    if state == "missing" and record is None:
+        archives = unrecorded_backup_archives(paths, root)
+        if not archives:
+            return payload
+        payload["unrecorded_archives"] = [str(p) for p in archives]
+        count = len(archives)
+        noun = "archive" if count == 1 else "archives"
+        payload["findings"] = [(
+            "WARNING",
+            "paper_backup_unrecorded",
+            f"No paper backup record ({backup_record_path(paths)}) but {count} {noun} exist under "
+            f"{backup_dir_for(paths, root)}/ (newest by name: {archives[-1].name}). Backup freshness and "
+            "integrity are not checked without the record. Run `make paper-backup` or `make paper-daily` "
+            "to write a verified archive and record it.",
+        )]
+    elif state == "unreadable" or (record == {} and state == "present"):
+        payload["findings"] = [(
+            "WARNING",
+            "paper_backup_record_unreadable",
+            f"Paper backup record {backup_record_path(paths)} is not a readable JSON object, so backup "
+            "freshness and integrity are not checked. Run `make paper-backup` or `make paper-daily` "
+            "to write a verified archive and record it.",
+        )]
+    else:
+        return payload
+    payload["status"] = "WARNING"
     return payload

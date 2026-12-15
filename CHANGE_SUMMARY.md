@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-15. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-16. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -293,6 +293,20 @@ trading is local and simulated only. There is no live-money execution path.
   FileNotFoundError. A relative config path that does not exist in the working directory now falls
   back to the repository root; a file in the working directory still wins. Paper state, thresholds
   and research numbers are unaffected.
+
+- **Backups without a backup record are visible:** every backup check (failed attempt, staleness,
+  missing or corrupt archive) reads `results/paper/last_backup.json`, and a missing record was
+  treated as "backup system never used", so no finding was raised. On this checkout
+  `results/paper/last_backup.json` is absent while `backups/paper/` holds archives, because the
+  account was restored from an archive written before the record existed; status, health and the
+  weekly review therefore said nothing about backups. A missing record while archives exist under
+  `backups/paper/` is now a WARNING `paper_backup_unrecorded` in status, health and the weekly
+  review, and a record that is not a readable JSON object is a WARNING
+  `paper_backup_record_unreadable`. The backup folder is located from the paper directory
+  (`results/paper` → the checkout's `backups/paper`), not the working directory. The archives are
+  only listed, never adopted as the recorded recover point, and nothing is written to the paper
+  state. No record and no archive stays silent. Paper state, thresholds and research numbers are
+  unaffected.
 
 ## Original structural refactor (May 2026)
 
