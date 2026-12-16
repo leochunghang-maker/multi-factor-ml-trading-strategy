@@ -5,7 +5,7 @@
     python scripts/paper_backup.py verify FILE            # integrity check (SHA-256 per file)
     python scripts/paper_backup.py restore FILE           # refuses to overwrite existing state
     python scripts/paper_backup.py restore FILE --force   # safety backup of current state, then replace
-    python scripts/paper_backup.py list
+    python scripts/paper_backup.py list                 # one line per archive: integrity, created, files, latest signal date
 
 --root DIR (backup / restore / verify / list) is the checkout that holds results/paper/,
 data/paper/, results/simulation/ and backups/paper/ (default: the current
@@ -26,6 +26,7 @@ from src.operations.paper_alerts import raise_alert  # noqa: E402
 from src.operations.paper_backup import (  # noqa: E402
     BackupError,
     create_backup,
+    format_backup_listing,
     list_backups,
     record_backup_result,
     record_restored_backup,
@@ -125,7 +126,7 @@ def _dispatch(args: argparse.Namespace, paths: PaperOpsPaths) -> int:
             print("Next: make paper-status, then a paper run reconciles against the restored state.")
         else:
             backups = list_backups(root)
-            print("\n".join(str(p) for p in backups) if backups else "No backups under backups/paper/.")
+            print(format_backup_listing(backups) if backups else "No backups under backups/paper/.")
     except BackupError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

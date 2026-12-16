@@ -234,3 +234,43 @@ def test_paper_data_cli_respects_the_paper_lock(tmp_path, monkeypatch, capsys) -
     assert "Not starting" in capsys.readouterr().out
     alerts = (tmp_path / "results" / "paper" / "alerts.jsonl").read_text().splitlines()
     assert len(alerts) == 2 and all('"run_blocked"' in line for line in alerts)
+
+
+def test_list_describes_each_archive_and_flags_invalid_ones(tmp_path, capsys) -> None:
+    """`list` used to print only names, which do not say which state an archive holds."""
+    root = tmp_path / "repo"
+    _make_state(root)
+    (root / "results/paper/journal.csv").write_text(
+        "signal_date,nav_end\n2026-11-05,100000\n2026-11-06,99990\n"
+    )
+    (root / "data/paper/price_data.csv").write_text("Date,AAA,BBB\n2026-11-06,10,20\n")
+    full, _ = create_backup(root / "backups/paper/paper-daily-20261109T171338Z.tar.gz",
+                            sources=SOURCES, root=root)
+    # A safety copy of a different, smaller state (no journal), as left by the old test leak.
+    other = tmp_path / "other"
+    _make_state(other)
+    small, _ = create_backup(root / "backups/paper/pre-restore-20261209T170630Z-48af39.tar.gz",
+                             sources=SOURCES, root=other)
+    broken = root / "backups/paper/paper-backup-broken.tar.gz"
+    broken.write_bytes(b"not a tar archive")
+    before = {p: p.read_bytes() for p in (root / "backups/paper").iterdir()}
+
+    cli = _load_script("paper_backup.py")
+    assert cli.main(["list", "--root", str(root)]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 3
+    by_name = {Path(line.split("  ")[0]).name: line for line in lines}
+    assert "OK" in by_name[full.name] and "journal through 2026-11-06" in by_name[full.name]
+    assert "5 files" in by_name[full.name] and "2 price columns" in by_name[full.name]
+    assert "4 files" in by_name[small.name] and "1 price column" in by_name[small.name]
+    assert "no journal; ledger through 2026-11-06" in by_name[small.name]
+    assert by_name[broken.name].split("  ", 1)[1].startswith("INVALID:")
+    # Listing is read-only.
+    assert {p: p.read_bytes() for p in (root / "backups/paper").iterdir()} == before
+    assert not (root / "results/paper/last_backup.json").exists()
+
+
+def test_list_with_no_archives_says_so(tmp_path, capsys) -> None:
+    cli = _load_script("paper_backup.py")
+    assert cli.main(["list", "--root", str(tmp_path)]) == 0
+    assert "No backups under backups/paper/." in capsys.readouterr().out

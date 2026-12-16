@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-16. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-17. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -307,6 +307,16 @@ trading is local and simulated only. There is no live-money execution path.
   only listed, never adopted as the recorded recover point, and nothing is written to the paper
   state. No record and no archive stays silent. Paper state, thresholds and research numbers are
   unaffected.
+
+- **`paper_backup.py list` shows what each archive holds:** `list` printed only archive names.
+  On this checkout `backups/paper/` holds 11 archives, 9 of which are `pre-restore-*` safety
+  copies of the dummy test state (one ticker `AAA`, no journal) written when the old test leak
+  restored test archives over the local account before `1b356ec`; the `paper_backup_unrecorded`
+  warning names the newest by name, which is one of those copies. `list` now verifies each
+  archive and prints its creation time, file count, latest journal (or ledger) signal date and
+  price-column count, and marks an unreadable or corrupt archive `INVALID`. The unrecorded-backup
+  warning now points to `python scripts/paper_backup.py list`. Listing is read-only; archives are
+  not deleted, adopted or restored. Paper state, thresholds and research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 

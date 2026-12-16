@@ -298,6 +298,96 @@ def list_backups(root: str | Path = ".") -> list[Path]:
     return sorted(base.glob("*.tar.gz")) if base.exists() else []
 
 
+JOURNAL_MEMBER = "results/paper/journal.csv"
+LEDGER_MEMBER = "results/paper/ledger.csv"
+PRICES_MEMBER = "data/paper/price_data.csv"
+
+
+def _last_signal_date(tar: tarfile.TarFile, member: str) -> str | None:
+    """Latest ``signal_date`` in a CSV member of an opened archive (None if absent)."""
+    import csv
+
+    try:
+        raw = tar.extractfile(member).read().decode("utf-8", errors="replace")
+    except KeyError:
+        return None
+    dates = [row["signal_date"] for row in csv.DictReader(io.StringIO(raw)) if row.get("signal_date")]
+    return max(dates) if dates else None
+
+
+def describe_backup(archive: str | Path) -> dict[str, Any]:
+    """Read-only summary of one archive for ``paper_backup.py list``.
+
+    ``list`` used to print only file names. On a checkout whose ``backups/paper/``
+    also holds ``pre-restore-*`` safety copies of a different (for example test)
+    state, the names do not say which archive holds the real account, and the
+    newest name can be such a copy. The summary verifies the archive (SHA-256
+    manifest) and reports the manifest's ``created_at``, the file count and the
+    latest journal (or ledger) signal date and the number of price columns, so
+    archives can be told apart before a restore. Nothing is extracted or written.
+    """
+    archive = Path(archive)
+    info: dict[str, Any] = {
+        "archive": str(archive),
+        "verified": False,
+        "created_at": None,
+        "files": None,
+        "last_signal_date": None,
+        "journal": None,
+        "price_columns": None,
+        "error": None,
+    }
+    try:
+        manifest = verify_backup(archive)
+    except BackupError as exc:
+        info["error"] = str(exc)
+        return info
+    info["verified"] = True
+    info["created_at"] = manifest.get("created_at")
+    info["files"] = len(manifest.get("files") or {})
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            names = set(tar.getnames())
+            if JOURNAL_MEMBER in names:
+                info["journal"] = True
+                info["last_signal_date"] = _last_signal_date(tar, JOURNAL_MEMBER)
+            else:
+                info["journal"] = False
+                if LEDGER_MEMBER in names:
+                    info["last_signal_date"] = _last_signal_date(tar, LEDGER_MEMBER)
+            if PRICES_MEMBER in names:
+                header = tar.extractfile(PRICES_MEMBER).readline().decode("utf-8", errors="replace")
+                info["price_columns"] = max(len([c for c in header.strip().split(",") if c]) - 1, 0)
+    except (tarfile.TarError, OSError) as exc:  # pragma: no cover - verified above
+        info["error"] = str(exc)
+    return info
+
+
+def format_backup_listing(archives: list[Path]) -> str:
+    """One line per archive: path, integrity, created time, files, latest signal date."""
+    lines = []
+    for archive in archives:
+        info = describe_backup(archive)
+        if not info["verified"]:
+            lines.append(f"{info['archive']}  INVALID: {info['error']}")
+            continue
+        if info["journal"]:
+            journal = f"journal through {info['last_signal_date'] or 'n/a'}"
+        elif info["last_signal_date"]:
+            journal = f"no journal; ledger through {info['last_signal_date']}"
+        else:
+            journal = "no journal"
+        prices = ""
+        if info["price_columns"] is not None:
+            noun = "price column" if info["price_columns"] == 1 else "price columns"
+            prices = f"  {info['price_columns']} {noun}"
+        lines.append(
+            f"{info['archive']}  OK  created {info['created_at'] or 'unknown'}  "
+            f"{info['files']} files  {journal}{prices}"
+        )
+    return "\n".join(lines)
+
+
 def prune_backups(directory: str | Path, keep: int, prefix: str = "paper-daily-") -> list[Path]:
     """Delete all but the newest ``keep`` archives named ``<prefix>*.tar.gz`` (others untouched)."""
     if keep < 1:
@@ -613,7 +703,8 @@ def _unrecorded_backup_findings(paths, root, payload: dict[str, Any], record) ->
             "WARNING",
             "paper_backup_unrecorded",
             f"No paper backup record ({backup_record_path(paths)}) but {count} {noun} exist under "
-            f"{backup_dir_for(paths, root)}/ (newest by name: {archives[-1].name}). Backup freshness and "
+            f"{backup_dir_for(paths, root)}/ (newest by name: {archives[-1].name}; names alone do not show "
+            "which state an archive holds, see `python scripts/paper_backup.py list`). Backup freshness and "
             "integrity are not checked without the record. Run `make paper-backup` or `make paper-daily` "
             "to write a verified archive and record it.",
         )]
