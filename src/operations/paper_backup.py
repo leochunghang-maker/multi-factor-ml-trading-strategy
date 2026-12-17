@@ -315,7 +315,7 @@ def _last_signal_date(tar: tarfile.TarFile, member: str) -> str | None:
     return max(dates) if dates else None
 
 
-def describe_backup(archive: str | Path) -> dict[str, Any]:
+def describe_backup(archive: str | Path, root: str | Path | None = None) -> dict[str, Any]:
     """Read-only summary of one archive for ``paper_backup.py list``.
 
     ``list`` used to print only file names. On a checkout whose ``backups/paper/``
@@ -325,6 +325,11 @@ def describe_backup(archive: str | Path) -> dict[str, Any]:
     manifest) and reports the manifest's ``created_at``, the file count and the
     latest journal (or ledger) signal date and the number of price columns, so
     archives can be told apart before a restore. Nothing is extracted or written.
+
+    When ``root`` is given, ``state_in_archive`` and ``current_state`` hold the
+    SHA-256 of each paper-state file in the archive and on disk now (leaving out
+    the status views and the backup record, see ``STATUS_EXCLUDED_MEMBERS``), so
+    the listing can say whether the archive is the current state.
     """
     archive = Path(archive)
     info: dict[str, Any] = {
@@ -336,6 +341,8 @@ def describe_backup(archive: str | Path) -> dict[str, Any]:
         "journal": None,
         "price_columns": None,
         "error": None,
+        "state_in_archive": None,
+        "current_state": None,
     }
     try:
         manifest = verify_backup(archive)
@@ -358,16 +365,70 @@ def describe_backup(archive: str | Path) -> dict[str, Any]:
             if PRICES_MEMBER in names:
                 header = tar.extractfile(PRICES_MEMBER).readline().decode("utf-8", errors="replace")
                 info["price_columns"] = max(len([c for c in header.strip().split(",") if c]) - 1, 0)
+            info["state_in_archive"] = _archive_state_files(manifest)
     except (tarfile.TarError, OSError) as exc:  # pragma: no cover - verified above
         info["error"] = str(exc)
+        return info
+    if root is not None and info["state_in_archive"] is not None:
+        info["current_state"] = current_state_files(root, list(manifest.get("sources") or []))
     return info
 
 
-def format_backup_listing(archives: list[Path]) -> str:
-    """One line per archive: path, integrity, created time, files, latest signal date."""
+BACKUP_RECORD_MEMBER = "results/paper/last_backup.json"
+STATUS_EXCLUDED_MEMBERS = frozenset((
+    "results/paper/status.json",
+    "results/paper/status.md",
+    BACKUP_RECORD_MEMBER,
+))
+
+
+def _is_state_member(name: str) -> bool:
+    """Paper-state files compared with the current state (status views and record left out)."""
+    return name not in STATUS_EXCLUDED_MEMBERS
+
+
+def _archive_state_files(manifest: dict[str, Any]) -> dict[str, str]:
+    return {name: meta["sha256"] for name, meta in (manifest.get("files") or {}).items()
+            if _is_state_member(name)}
+
+
+def current_state_files(root: str | Path, sources: list[str] | None = None) -> dict[str, str]:
+    """SHA-256 of the paper-state files on disk under ``root`` (read-only)."""
+    files = collect_files(sources or default_sources(), root)
+    return {name: _sha256(path) for name, path in files.items() if _is_state_member(name)}
+
+
+def compare_with_current_state(info: dict[str, Any]) -> str | None:
+    """Short phrase comparing a verified archive with the current paper state."""
+    archived, current = info.get("state_in_archive"), info.get("current_state")
+    if archived is None or current is None:
+        return None
+    if not current:
+        return "no current paper state to compare"
+    changed = sorted(n for n in archived.keys() & current.keys() if archived[n] != current[n])
+    only_archive = sorted(archived.keys() - current.keys())
+    only_current = sorted(current.keys() - archived.keys())
+    if not (changed or only_archive or only_current):
+        return "same as current state"
+    parts = []
+    if changed:
+        parts.append(f"{len(changed)} changed")
+    if only_archive:
+        parts.append(f"{len(only_archive)} only in archive")
+    if only_current:
+        parts.append(f"{len(only_current)} only in current state")
+    return "differs from current state: " + ", ".join(parts)
+
+
+def format_backup_listing(archives: list[Path], root: str | Path | None = None) -> str:
+    """One line per archive: path, integrity, created time, files, latest signal date.
+
+    With ``root``, each line also says whether the archive's paper state is the
+    current state under ``root`` (status views and backup record not compared).
+    """
     lines = []
     for archive in archives:
-        info = describe_backup(archive)
+        info = describe_backup(archive, root=root)
         if not info["verified"]:
             lines.append(f"{info['archive']}  INVALID: {info['error']}")
             continue
@@ -381,9 +442,17 @@ def format_backup_listing(archives: list[Path]) -> str:
         if info["price_columns"] is not None:
             noun = "price column" if info["price_columns"] == 1 else "price columns"
             prices = f"  {info['price_columns']} {noun}"
+        comparison = compare_with_current_state(info)
+        suffix = f"  [{comparison}]" if comparison else ""
         lines.append(
             f"{info['archive']}  OK  created {info['created_at'] or 'unknown'}  "
-            f"{info['files']} files  {journal}{prices}"
+            f"{info['files']} files  {journal}{prices}{suffix}"
+        )
+    if root is not None and lines:
+        lines.append(
+            "(Comparison with the current paper state uses SHA-256 of each state file and leaves out "
+            "the regenerated status views results/paper/status.json and status.md, and the backup "
+            "record results/paper/last_backup.json.)"
         )
     return "\n".join(lines)
 

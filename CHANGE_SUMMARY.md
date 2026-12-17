@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-17. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-18. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -317,6 +317,18 @@ trading is local and simulated only. There is no live-money execution path.
   price-column count, and marks an unreadable or corrupt archive `INVALID`. The unrecorded-backup
   warning now points to `python scripts/paper_backup.py list`. Listing is read-only; archives are
   not deleted, adopted or restored. Paper state, thresholds and research numbers are unaffected.
+
+- **`paper_backup.py list` compares each archive with the current paper state:** the listing added
+  in `b0471d8` shows each archive's latest signal date and price-column count. On this checkout the
+  two archives of the real account (`paper-daily-20261109T171338Z.tar.gz` and the safety copy
+  `pre-restore-20261208T170342Z-98591e.tar.gz`) agree on both, so the operator still had to open
+  archives to see which ones hold the current account. Each verified line now ends with
+  `[same as current state]` or `[differs from current state: …]`, counting files whose SHA-256
+  differs, files only in the archive and files only in the current state, followed by a note on what
+  is compared. The comparison leaves out `results/paper/status.json` and `status.md` (rewritten by
+  every status check; both real-account archives differ from disk only there) and
+  `results/paper/last_backup.json` (written after a backup). Listing stays read-only. Paper state,
+  thresholds and research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 

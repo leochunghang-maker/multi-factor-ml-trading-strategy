@@ -258,6 +258,8 @@ def test_list_describes_each_archive_and_flags_invalid_ones(tmp_path, capsys) ->
     cli = _load_script("paper_backup.py")
     assert cli.main(["list", "--root", str(root)]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[-1].startswith("(Comparison with the current paper state")
+    lines = lines[:-1]  # trailing note on what the current-state comparison covers
     assert len(lines) == 3
     by_name = {Path(line.split("  ")[0]).name: line for line in lines}
     assert "OK" in by_name[full.name] and "journal through 2026-11-06" in by_name[full.name]
@@ -274,3 +276,55 @@ def test_list_with_no_archives_says_so(tmp_path, capsys) -> None:
     cli = _load_script("paper_backup.py")
     assert cli.main(["list", "--root", str(tmp_path)]) == 0
     assert "No backups under backups/paper/." in capsys.readouterr().out
+
+
+def test_list_compares_each_archive_with_the_current_state(tmp_path, capsys) -> None:
+    """Two archives can look alike by date and columns; `list` says which holds the current state."""
+    root = tmp_path / "repo"
+    _make_state(root)
+    (root / "results/paper/journal.csv").write_text("signal_date,nav_end\n2026-11-06,99990\n")
+    (root / "results/paper/status.md").write_text("# status at backup time\n")
+    same, _ = create_backup(root / "backups/paper/paper-daily-20261109T171338Z.tar.gz",
+                            sources=SOURCES, root=root)
+    other = tmp_path / "other"
+    _make_state(other)
+    dummy, _ = create_backup(root / "backups/paper/pre-restore-20261209T170630Z-48af39.tar.gz",
+                             sources=SOURCES, root=other)
+    # Later, only the regenerated status view and the backup record change on disk.
+    (root / "results/paper/status.md").write_text("# status rewritten later\n")
+    (root / "results/paper/last_backup.json").write_text('{"status": "ok"}')
+    # One account file changes after the backup.
+    (root / "results/simulation/broker_state.json").write_text('{"cash": 99999}')
+    before_archives = {p: p.read_bytes() for p in (root / "backups/paper").iterdir()}
+
+    cli = _load_script("paper_backup.py")
+    assert cli.main(["list", "--root", str(root)]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    by_name = {Path(line.split("  ")[0]).name: line for line in lines if "  " in line}
+    assert by_name[same.name].endswith("[differs from current state: 1 changed]")
+    assert "differs from current state" in by_name[dummy.name]
+
+    # Restore the account file: the archive is the current state again, although the
+    # status view and backup record differ.
+    (root / "results/simulation/broker_state.json").write_text('{"cash": 100000}')
+    assert cli.main(["list", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    by_name = {Path(line.split("  ")[0]).name: line for line in out.strip().splitlines() if "  " in line}
+    assert by_name[same.name].endswith("[same as current state]")
+    assert by_name[dummy.name].endswith("]") and "differs from current state" in by_name[dummy.name]
+    assert "leaves out" in out.splitlines()[-1]
+
+    # Listing is read-only.
+    assert {p: p.read_bytes() for p in (root / "backups/paper").iterdir()} == before_archives
+    assert (root / "results/paper/status.md").read_text() == "# status rewritten later\n"
+
+
+def test_list_without_current_state_says_so(tmp_path, capsys) -> None:
+    src = tmp_path / "src"
+    _make_state(src)
+    root = tmp_path / "empty"
+    archive, _ = create_backup(root / "backups/paper/paper-backup-x.tar.gz", sources=SOURCES, root=src)
+    cli = _load_script("paper_backup.py")
+    assert cli.main(["list", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert archive.name in out and "[no current paper state to compare]" in out
