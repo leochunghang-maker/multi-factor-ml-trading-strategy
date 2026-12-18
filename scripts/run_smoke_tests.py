@@ -9,6 +9,7 @@ This script is intentionally conservative:
 
 from __future__ import annotations
 
+import importlib.util
 import py_compile
 import shutil
 import subprocess
@@ -162,14 +163,13 @@ class SmokeTestRunner:
         self.pass_("Doc metrics", "quoted README/report numbers match the result files")
 
     def run_pytest_if_available(self) -> None:
-        """Run pytest when installed; skip cleanly when unavailable."""
-        pytest = shutil.which("pytest")
-        if pytest is None:
-            self.warning("Pytest", "pytest is not installed; skipped automated tests")
+        """Run pytest under the active Python interpreter; skip cleanly when unavailable."""
+        if importlib.util.find_spec("pytest") is None:
+            self.warning("Pytest", "pytest is not installed in this Python environment; skipped automated tests")
             return
 
         completed = subprocess.run(
-            [pytest, "-q"],
+            [sys.executable, "-m", "pytest", "-q"],
             cwd=PROJECT_ROOT,
             check=False,
             capture_output=True,
@@ -199,6 +199,19 @@ class SmokeTestRunner:
         print(f"FAIL: {counts['FAIL']}")
 
 
+def compile_targets(root: Path = PROJECT_ROOT) -> list[Path]:
+    """Entry-point scripts and modules checked for syntax by the smoke runner."""
+    return [
+        *sorted((root / "scripts").glob("*.py")),
+        root / "src" / "live" / "generate_live_signals.py",
+        root / "src" / "generate_report.py",
+        root / "src" / "simulation" / "run_multi_day_simulation.py",
+        root / "dashboard" / "app.py",
+        root / "src" / "check_data.py",
+        root / "src" / "check_doc_metrics.py",
+    ]
+
+
 def main() -> int:
     runner = SmokeTestRunner()
     print("Platform smoke tests")
@@ -224,18 +237,7 @@ def main() -> int:
     )
     runner.check_paths_exist("README", [PROJECT_ROOT / "README.md"], "files")
     runner.check_no_tracked_env()
-    runner.compile_python_files(
-        [
-            PROJECT_ROOT / "scripts" / "run_daily_paper_trading.py",
-            PROJECT_ROOT / "src" / "live" / "generate_live_signals.py",
-            PROJECT_ROOT / "src" / "generate_report.py",
-            PROJECT_ROOT / "src" / "simulation" / "run_multi_day_simulation.py",
-            PROJECT_ROOT / "dashboard" / "app.py",
-            PROJECT_ROOT / "src" / "check_data.py",
-            PROJECT_ROOT / "src" / "check_doc_metrics.py",
-            PROJECT_ROOT / "scripts" / "run_research_pipeline.py",
-        ]
-    )
+    runner.compile_python_files(compile_targets(PROJECT_ROOT))
     runner.check_latest_signals()
     runner.check_paths_exist("Reports folder", [PROJECT_ROOT / "reports"], "folders")
     runner.check_paths_exist("Dashboard app", [PROJECT_ROOT / "dashboard" / "app.py"], "files")

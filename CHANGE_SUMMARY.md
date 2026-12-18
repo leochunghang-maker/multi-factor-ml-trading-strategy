@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-18. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-19. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -329,6 +329,16 @@ trading is local and simulated only. There is no live-money execution path.
   every status check; both real-account archives differ from disk only there) and
   `results/paper/last_backup.json` (written after a backup). Listing stays read-only. Paper state,
   thresholds and research numbers are unaffected.
+
+- **Smoke tests run pytest under the active Python interpreter and compile every CLI script:**
+  `scripts/run_smoke_tests.py` looked up `pytest` via `shutil.which("pytest")`, so invoking it
+  with an unactivated virtualenv (e.g. `venv/bin/python scripts/run_smoke_tests.py`) silently
+  skipped the test suite with a `WARNING` even when `pytest` was installed in that environment
+  (or picked up a different environment's `pytest` from `PATH`). It now checks
+  `importlib.util.find_spec("pytest")` and runs `sys.executable -m pytest -q`. Its compile check
+  also covers every `scripts/*.py` entry point (including `run_paper_daily.py`, `paper_status.py`,
+  `paper_backup.py` and `paper_weekly_review.py`) rather than only the original subset. Paper
+  state, thresholds and research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 
