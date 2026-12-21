@@ -206,17 +206,32 @@ def restore_backup(
 
     Without ``force`` any existing file under the archive's sources aborts the
     restore. With ``force`` the current state is first saved as a safety backup.
+
+    Before anything is written, the archive is compared with the paper state on
+    disk (the same SHA-256 comparison ``list`` shows, see
+    ``compare_with_current_state``). The phrase is returned as
+    ``previous_state_comparison`` and, when the restore is refused without
+    ``force``, appended to the error, so a forced restore of a different state
+    (for example a ``pre-restore-*`` safety copy of another account) is visible
+    at the moment it happens. The comparison never blocks a restore: replacing
+    the current state with an older or different one can be intended.
     """
     root = Path(root)
     manifest = verify_backup(archive)
     sources = list(manifest["sources"])
     existing = _existing_state(sources, root)
     safety = None
+    previous = compare_with_current_state({
+        "state_in_archive": _archive_state_files(manifest),
+        "current_state": current_state_files(root, sources),
+    })
     if existing:
         if not force:
+            compared = f"; {describe_against_current_state(previous)}" if previous else ""
             raise BackupError(
                 f"refusing to overwrite {len(existing)} existing paper-state file(s) "
                 f"(e.g. {existing[0]}); pass --force to replace them (a safety backup is taken first)"
+                f"{compared}"
             )
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         target_dir = Path(safety_backup_dir) if safety_backup_dir else root / DEFAULT_BACKUP_DIR
@@ -268,7 +283,8 @@ def restore_backup(
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return {"restored_files": len(manifest["files"]), "created_at": manifest.get("created_at"),
-            "git_commit": manifest.get("git_commit"), "safety_backup": str(safety) if safety else None}
+            "git_commit": manifest.get("git_commit"), "safety_backup": str(safety) if safety else None,
+            "previous_state_comparison": previous}
 
 
 def record_restored_backup(paths, archive: str | Path, result: dict[str, Any]) -> dict[str, Any]:
@@ -396,6 +412,16 @@ def current_state_files(root: str | Path, sources: list[str] | None = None) -> d
     """SHA-256 of the paper-state files on disk under ``root`` (read-only)."""
     files = collect_files(sources or default_sources(), root)
     return {name: _sha256(path) for name, path in files.items() if _is_state_member(name)}
+
+
+def describe_against_current_state(comparison: str) -> str:
+    """``compare_with_current_state`` phrase as a sentence about the archive (for restore messages)."""
+    if comparison == "same as current state":
+        return "the archive holds the same paper state as the current state"
+    if comparison.startswith("differs from current state"):
+        return "the archive " + comparison.replace("differs from current state", "holds a different paper state",
+                                                    1).replace("only in current state", "only in the current state")
+    return comparison  # "no current paper state to compare"
 
 
 def compare_with_current_state(info: dict[str, Any]) -> str | None:

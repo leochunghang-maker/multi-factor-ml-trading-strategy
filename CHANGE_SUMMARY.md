@@ -1,6 +1,6 @@
 # Change Summary
 
-What changed in this repository, grouped by area, as of `main` on 2026-12-19. Commit hashes are
+What changed in this repository, grouped by area, as of `main` on 2026-12-22. Commit hashes are
 given so each item can be checked. Current performance numbers live in `README.md` and
 `reports/quant_research_report.md`. They are checked against the result files by
 `python src/check_doc_metrics.py`, so this file does not repeat them.
@@ -339,6 +339,20 @@ trading is local and simulated only. There is no live-money execution path.
   also covers every `scripts/*.py` entry point (including `run_paper_daily.py`, `paper_status.py`,
   `paper_backup.py` and `paper_weekly_review.py`) rather than only the original subset. Paper
   state, thresholds and research numbers are unaffected.
+
+- **`paper_backup.py restore` says whether the archive holds a different paper state:** `list`
+  compares each archive with the current state (`b0f1947`), but `restore` itself said nothing.
+  On this checkout 9 of the 11 archives are `pre-restore-*` safety copies of the dummy test state,
+  so `restore FILE --force` with the wrong file replaced the account without any sign that the
+  installed state was a different one (the replaced state is kept as a safety backup, but only if
+  the operator notices). Before anything is written, restore now runs the same SHA-256 comparison
+  as `list`. Without `--force` the refusal to overwrite adds, for example,
+  `the archive holds a different paper state: 4 changed, 1 only in archive, 51 only in the current state`.
+  With `--force`, a restore that installs a different state prints
+  `WARNING: the restored archive differed from the replaced state: …` and points to the safety
+  backup of the replaced state; restoring the same state says so. The warning does not block or
+  change the restore, the exit code or the backup record, because going back to an older or
+  different state can be intended. Paper state, thresholds and research numbers are unaffected.
 
 ## Original structural refactor (May 2026)
 

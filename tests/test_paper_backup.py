@@ -328,3 +328,74 @@ def test_list_without_current_state_says_so(tmp_path, capsys) -> None:
     assert cli.main(["list", "--root", str(root)]) == 0
     out = capsys.readouterr().out
     assert archive.name in out and "[no current paper state to compare]" in out
+
+
+def _other_state(root: Path) -> None:
+    """A different, smaller account (as in the pre-restore-* copies of the dummy test state)."""
+    _make_state(root, nav="1")
+    (root / "data/paper/price_data.csv").write_text("Date,AAA\n2026-11-06,11\n")
+
+
+def test_restore_refusal_says_how_the_archive_compares(tmp_path) -> None:
+    root = tmp_path / "repo"
+    _make_state(root)
+    same, _ = create_backup(root / "backups/paper/same.tar.gz", sources=SOURCES, root=root)
+    other = tmp_path / "other"
+    _other_state(other)
+    dummy, _ = create_backup(root / "backups/paper/dummy.tar.gz", sources=SOURCES, root=other)
+    # Only a regenerated status view changes: still the same paper state.
+    (root / "results/paper/status.md").write_text("# status rewritten later\n")
+    before = _snapshot(root)
+
+    with pytest.raises(BackupError, match="refusing to overwrite.*the archive holds a different paper state: "):
+        restore_backup(dummy, root=root)
+    with pytest.raises(BackupError, match="refusing to overwrite.*the archive holds the same paper state as the current state"):
+        restore_backup(same, root=root)
+    assert _snapshot(root) == before  # the refusal changes nothing
+
+
+def test_forced_restore_reports_the_replaced_state(tmp_path) -> None:
+    root = tmp_path / "repo"
+    _make_state(root)
+    same, _ = create_backup(root / "backups/paper/same.tar.gz", sources=SOURCES, root=root)
+    other = tmp_path / "other"
+    _other_state(other)
+    dummy, _ = create_backup(root / "backups/paper/dummy.tar.gz", sources=SOURCES, root=other)
+
+    result = restore_backup(dummy, root=root, force=True)
+    assert result["previous_state_comparison"].startswith("differs from current state")
+    assert result["safety_backup"]
+    # Restoring the safety copy brings the account back; it differs from the dummy state now on disk.
+    back = restore_backup(result["safety_backup"], root=root, force=True)
+    assert back["previous_state_comparison"].startswith("differs from current state")
+    again = restore_backup(same, root=root, force=True)
+    assert again["previous_state_comparison"] == "same as current state"
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert restore_backup(same, root=empty)["previous_state_comparison"] == "no current paper state to compare"
+
+
+def test_restore_cli_warns_when_the_archive_held_a_different_state(tmp_path, capsys) -> None:
+    root = tmp_path / "repo"
+    _make_state(root)
+    same, _ = create_backup(root / "backups/paper/same.tar.gz", sources=SOURCES, root=root)
+    other = tmp_path / "other"
+    _other_state(other)
+    dummy, _ = create_backup(root / "backups/paper/dummy.tar.gz", sources=SOURCES, root=other)
+    cli = _load_script("paper_backup.py")
+
+    assert cli.main(["restore", str(dummy), "--root", str(root)]) == 1
+    assert "the archive holds a different paper state:" in capsys.readouterr().err
+
+    assert cli.main(["restore", str(dummy), "--force", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "Previous state saved to" in out
+    assert "WARNING: the restored archive differed from the replaced state:" in out
+    assert "restore the safety backup above" in out
+
+    assert cli.main(["restore", str(dummy), "--force", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "WARNING" not in out
+    assert "The restored archive held the same paper state as the one it replaced." in out
+    assert same.exists()

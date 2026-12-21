@@ -4,7 +4,9 @@
     python scripts/paper_backup.py backup --out FILE      # refuses an existing FILE without --force
     python scripts/paper_backup.py verify FILE            # integrity check (SHA-256 per file)
     python scripts/paper_backup.py restore FILE           # refuses to overwrite existing state
-    python scripts/paper_backup.py restore FILE --force   # safety backup of current state, then replace
+                                                          # (the refusal says how the archive compares)
+    python scripts/paper_backup.py restore FILE --force   # safety backup of current state, then replace;
+                                                          # warns if the archive held a different state
     python scripts/paper_backup.py list                 # one line per archive: integrity, created, files, latest signal date,
                                                         # and whether it holds the current paper state
 
@@ -123,6 +125,13 @@ def _dispatch(args: argparse.Namespace, paths: PaperOpsPaths) -> int:
                   f"(backup created {result['created_at']}).")
             if result["safety_backup"]:
                 print(f"Previous state saved to {result['safety_backup']}")
+            comparison = result.get("previous_state_comparison")
+            if comparison and comparison.startswith("differs from current state"):
+                replaced = comparison.replace("differs from current state", "differed from the replaced state", 1)
+                print(f"WARNING: the restored archive {replaced} (status views and backup record not "
+                      "compared). If this was not intended, restore the safety backup above.")
+            elif comparison == "same as current state":
+                print("The restored archive held the same paper state as the one it replaced.")
             record_restored_backup(paths, args.archive, result)
             print("Next: make paper-status, then a paper run reconciles against the restored state.")
         else:
