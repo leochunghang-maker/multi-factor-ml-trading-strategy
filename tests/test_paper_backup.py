@@ -399,3 +399,49 @@ def test_restore_cli_warns_when_the_archive_held_a_different_state(tmp_path, cap
     assert "WARNING" not in out
     assert "The restored archive held the same paper state as the one it replaced." in out
     assert same.exists()
+
+
+def test_restore_cli_refreshes_paper_status(tmp_path, capsys) -> None:
+    root = tmp_path / "repo"
+    _make_state(root)
+    stale_md = "# stale pre-backup status\n"
+    stale_json = '{"overall_status": "STALE_SENTINEL"}'
+    (root / "results/paper/status.md").write_text(stale_md)
+    (root / "results/paper/status.json").write_text(stale_json)
+    archive, _ = create_backup(root / "backups/paper/paper-backup-20261223T000000Z.tar.gz", sources=SOURCES, root=root)
+    cli = _load_script("paper_backup.py")
+
+    assert cli.main(["restore", str(archive), "--force", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "Paper status refreshed:" in out
+
+    # Status views were regenerated from the restored state + repointed last_backup.json,
+    # rather than leaving the pre-backup snapshot from inside the archive on disk.
+    refreshed_md = (root / "results/paper/status.md").read_text()
+    refreshed_json = json.loads((root / "results/paper/status.json").read_text())
+    assert refreshed_md != stale_md and "# Paper Account Status" in refreshed_md
+    assert refreshed_json["overall_status"] != "STALE_SENTINEL"
+    assert refreshed_json["backup_freshness"]["last_success_archive"] == str(archive)
+    assert refreshed_json["backup_freshness"]["archive_verified"] is True
+
+    # Refreshing status views does not alter the state comparison in `list`.
+    assert cli.main(["list", "--root", str(root)]) == 0
+    list_out = capsys.readouterr().out
+    lines = [line for line in list_out.splitlines() if archive.name in line]
+    assert len(lines) == 1 and lines[0].endswith("[same as current state]")
+
+
+def test_restore_cli_refusal_does_not_rewrite_paper_status(tmp_path, capsys) -> None:
+    root = tmp_path / "repo"
+    _make_state(root)
+    archive, _ = create_backup(root / "backups/paper/paper-backup-20261223T000000Z.tar.gz", sources=SOURCES, root=root)
+    sentinel_md = "# untouched status\n"
+    sentinel_json = '{"overall_status": "UNTOUCHED"}'
+    (root / "results/paper/status.md").write_text(sentinel_md)
+    (root / "results/paper/status.json").write_text(sentinel_json)
+    cli = _load_script("paper_backup.py")
+
+    assert cli.main(["restore", str(archive), "--root", str(root)]) == 1
+    _ = capsys.readouterr()
+    assert (root / "results/paper/status.md").read_text() == sentinel_md
+    assert (root / "results/paper/status.json").read_text() == sentinel_json

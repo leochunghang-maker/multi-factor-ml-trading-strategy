@@ -133,7 +133,9 @@ def _dispatch(args: argparse.Namespace, paths: PaperOpsPaths) -> int:
             elif comparison == "same as current state":
                 print("The restored archive held the same paper state as the one it replaced.")
             record_restored_backup(paths, args.archive, result)
-            print("Next: make paper-status, then a paper run reconciles against the restored state.")
+            status = write_paper_status(paths)
+            print(f"Paper status refreshed: {status['overall_status']} -> {paths.status_md}")
+            print("Next: inspect the status above (or make paper-status); the next paper run reconciles against the restored state.")
         else:
             backups = list_backups(root)
             print(format_backup_listing(backups, root=root) if backups else "No backups under backups/paper/.")

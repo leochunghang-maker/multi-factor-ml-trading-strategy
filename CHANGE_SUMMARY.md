@@ -354,6 +354,16 @@ trading is local and simulated only. There is no live-money execution path.
   change the restore, the exit code or the backup record, because going back to an older or
   different state can be intended. Paper state, thresholds and research numbers are unaffected.
 
+- **`paper_backup.py restore` refreshes `results/paper/status.md` and `status.json`:**
+  After a successful restore, `scripts/paper_backup.py restore` repointed `last_backup.json`
+  at the restored archive but did not regenerate `status.md` / `status.json`, leaving the
+  pre-backup status views from inside the archive on disk until `make paper-status` was run
+  separately. Restore now calls `write_paper_status(paths)` under the paper run lock right
+  after `record_restored_backup`, prints the refreshed overall status, and leaves status views
+  untouched when a restore is refused or fails. Because `status.md` and `status.json` are
+  excluded from state comparison, `paper_backup.py list` still marks the restored archive
+  `[same as current state]`. Paper state, thresholds and research numbers are unaffected.
+
 ## Original structural refactor (May 2026)
 
 - `src/config.py` centralizes the universe, paths, features, split dates, costs and risk
