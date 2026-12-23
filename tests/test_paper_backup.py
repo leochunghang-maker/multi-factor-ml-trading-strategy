@@ -12,6 +12,7 @@ from src.operations.paper_backup import (
     BackupError,
     collect_files,
     create_backup,
+    prune_backups,
     record_backup_result,
     restore_backup,
     verify_backup,
@@ -445,3 +446,102 @@ def test_restore_cli_refusal_does_not_rewrite_paper_status(tmp_path, capsys) -> 
     _ = capsys.readouterr()
     assert (root / "results/paper/status.md").read_text() == sentinel_md
     assert (root / "results/paper/status.json").read_text() == sentinel_json
+
+
+def test_prune_backups_dry_run_and_protected_archive(tmp_path) -> None:
+    for stamp in ("20261101T000000Z", "20261102T000000Z", "20261103T000000Z", "20261104T000000Z"):
+        (tmp_path / f"pre-restore-{stamp}-aaaaaa.tar.gz").write_bytes(b"x")
+    untouched = tmp_path / "paper-daily-20261101T000000Z.tar.gz"
+    untouched.write_bytes(b"y")
+    protected = tmp_path / "pre-restore-20261101T000000Z-aaaaaa.tar.gz"
+
+    preview = prune_backups(tmp_path, keep=1, prefix="pre-restore-", protected=[protected], dry_run=True)
+    assert [p.name for p in preview] == [
+        "pre-restore-20261102T000000Z-aaaaaa.tar.gz",
+        "pre-restore-20261103T000000Z-aaaaaa.tar.gz",
+    ]
+    assert all(p.exists() for p in preview)
+
+    removed = prune_backups(tmp_path, keep=1, prefix="pre-restore-", protected=[protected])
+    assert removed == preview
+    assert protected.exists()
+    assert (tmp_path / "pre-restore-20261104T000000Z-aaaaaa.tar.gz").exists()
+    assert untouched.exists()
+    assert not any(p.exists() for p in removed)
+
+
+def test_prune_cli_dry_run_then_delete_and_protect_recorded_backup(tmp_path, capsys) -> None:
+    from src.operations.paper_ops import PaperOpsPaths
+
+    root = tmp_path / "repo"
+    _make_state(root)
+    bdir = root / "backups/paper"
+    bdir.mkdir(parents=True)
+    pre = [bdir / f"pre-restore-2026120{i}T000000Z-00000{i}.tar.gz" for i in range(1, 5)]
+    for p in pre:
+        p.write_bytes(b"dummy")
+    daily = bdir / "paper-daily-20261109T000000Z.tar.gz"
+    daily.write_bytes(b"daily")
+
+    # Record the oldest pre-restore archive in last_backup.json so prune must protect it.
+    paths = PaperOpsPaths(root / "results/paper")
+    record_backup_result(paths, "ok", archive=pre[0], files=4)
+
+    cli = _load_script("paper_backup.py")
+    assert cli.main(["prune", "--kind", "pre-restore", "--keep", "1", "--dry-run", "--root", str(root)]) == 0
+    dry_out = capsys.readouterr().out
+    assert "Dry run: would delete 2 archive(s)" in dry_out
+    assert pre[1].name in dry_out and pre[2].name in dry_out
+    assert "Protected (referenced by last_backup.json, not deleted):" in dry_out
+    assert pre[0].name in dry_out
+    assert all(p.exists() for p in pre)
+
+    assert cli.main(["prune", "--kind", "pre-restore", "--keep", "1", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "Pruned 2 archive(s)" in out
+    assert pre[0].exists() and pre[3].exists() and daily.exists()
+    assert not pre[1].exists() and not pre[2].exists()
+
+    # Second run has nothing left to delete (only newest + protected remain).
+    assert cli.main(["prune", "--kind", "pre-restore", "--keep", "1", "--root", str(root)]) == 0
+    again = capsys.readouterr().out
+    assert "Nothing to prune" in again
+    assert "Protected (referenced by last_backup.json, not deleted):" in again
+
+
+def test_prune_cli_rejects_keep_below_one(tmp_path, capsys) -> None:
+    root = tmp_path / "repo"
+    bdir = root / "backups/paper"
+    bdir.mkdir(parents=True)
+    archive = bdir / "paper-daily-20261109T000000Z.tar.gz"
+    archive.write_bytes(b"x")
+    cli = _load_script("paper_backup.py")
+
+    assert cli.main(["prune", "--keep", "0", "--root", str(root)]) == 1
+    assert "keep must be at least 1" in capsys.readouterr().err
+    assert archive.exists()
+
+
+def test_prune_cli_respects_lock_except_dry_run(tmp_path, capsys) -> None:
+    from src.operations.paper_daily import LOCKED_EXIT_CODE
+
+    root = tmp_path / "repo"
+    _make_state(root)
+    bdir = root / "backups/paper"
+    bdir.mkdir(parents=True)
+    a1 = bdir / "pre-restore-20261201T000000Z-aaaaaa.tar.gz"
+    a2 = bdir / "pre-restore-20261202T000000Z-bbbbbb.tar.gz"
+    a1.write_bytes(b"1")
+    a2.write_bytes(b"2")
+    cli = _load_script("paper_backup.py")
+
+    lock_path = Path(cli.lock_settings_for_root(str(root))["lock_path"])
+    with RunLock(lock_path):
+        assert cli.main(["prune", "--kind", "pre-restore", "--keep", "1", "--root", str(root)]) == LOCKED_EXIT_CODE
+        _ = capsys.readouterr()
+        assert a1.exists() and a2.exists()
+
+        # --dry-run is read-only and does not take the paper run lock.
+        assert cli.main(["prune", "--kind", "pre-restore", "--keep", "1", "--dry-run", "--root", str(root)]) == 0
+        assert a1.name in capsys.readouterr().out
+        assert a1.exists() and a2.exists()

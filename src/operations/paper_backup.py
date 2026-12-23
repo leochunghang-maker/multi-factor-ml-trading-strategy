@@ -30,7 +30,7 @@ import tarfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Iterable
 
 import pandas as pd
 
@@ -483,14 +483,50 @@ def format_backup_listing(archives: list[Path], root: str | Path | None = None) 
     return "\n".join(lines)
 
 
-def prune_backups(directory: str | Path, keep: int, prefix: str = "paper-daily-") -> list[Path]:
-    """Delete all but the newest ``keep`` archives named ``<prefix>*.tar.gz`` (others untouched)."""
+BACKUP_PREFIXES: dict[str, str] = {
+    "daily": "paper-daily-",
+    "manual": "paper-backup-",
+    "pre-restore": "pre-restore-",
+}
+
+
+def protected_backup_paths(paths, root: str | Path = ".") -> set[Path]:
+    """Resolved archive path(s) referenced by ``results/paper/last_backup.json``."""
+    record = _read_backup_record(paths)
+    if not record:
+        return set()
+    protected: set[Path] = set()
+    for key in ("last_success_archive", "archive"):
+        value = record.get(key)
+        if value and (key == "last_success_archive" or record.get("status") == "ok"):
+            protected.add(resolve_backup_archive(value, root, paths).resolve())
+    return protected
+
+
+def prune_backups(
+    directory: str | Path,
+    keep: int,
+    prefix: str = "paper-daily-",
+    *,
+    protected: Iterable[str | Path] | None = None,
+    dry_run: bool = False,
+) -> list[Path]:
+    """Delete all but the newest ``keep`` archives named ``<prefix>*.tar.gz`` (others untouched).
+
+    Any path in ``protected`` (matched by resolved path) is skipped even when it
+    falls outside the newest ``keep`` archives, so pruning cannot delete the
+    archive currently referenced by ``results/paper/last_backup.json``. With
+    ``dry_run=True``, returns the candidate paths without deleting anything.
+    """
     if keep < 1:
         raise ValueError("keep must be at least 1")
     archives = sorted(Path(directory).glob(f"{prefix}*.tar.gz")) if Path(directory).exists() else []
-    removed = archives[:-keep] if len(archives) > keep else []
-    for path in removed:
-        path.unlink()
+    candidates = archives[:-keep] if len(archives) > keep else []
+    protected_resolved = {Path(p).resolve() for p in (protected or ())}
+    removed = [p for p in candidates if p.resolve() not in protected_resolved]
+    if not dry_run:
+        for path in removed:
+            path.unlink()
     return removed
 
 

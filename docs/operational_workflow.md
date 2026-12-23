@@ -59,7 +59,7 @@ run in `results/paper/status.md`. A failed data refresh (the last good snapshot 
 step failure is an active ERROR until a subsequent workflow completes or skips an already-completed
 date after a passing gate. Non-blocking data-check warnings stay on the last gate and in
 status/health; they are not appended to `alerts.jsonl` every day. A failed operational backup is recorded, raises a one-time `backup_failed` alert, and is a WARNING in status and health; a successful backup that has lagged the last closed NYSE session is a WARNING or ERROR, and a recorded archive that is missing or fails verification is an ERROR (see README, Backup freshness). Those freshness and usability findings are not re-appended to `alerts.jsonl` on every status check. A stale-run finding clears once a later run brings the latest completed signal date up to the last closed session, but that one run marks only the latest closed session: earlier missed sessions stay unmarked in the journal and remain listed as missed in the weekly reviews for their weeks. The catch-up run therefore records the gap as `catchup` in its `run.json` and raises one `paper_run_catchup` WARNING, which `make paper-status` also notes under the latest run. Back up the account with `make paper-backup` and restore with
-`python scripts/paper_backup.py restore FILE` (refuses to overwrite without `--force`, and the refusal says whether the archive holds the same or a different paper state; with `--force` a restore that installs a different state prints a `WARNING` and names the `pre-restore-*` safety backup of the replaced state; `--root DIR` selects another checkout holding the paper state). A successful restore repoints `last_backup.json` at the restored archive and refreshes `results/paper/status.md` / `status.json` before releasing the lock. Check `python scripts/paper_backup.py list` before restoring.
+`python scripts/paper_backup.py restore FILE` (refuses to overwrite without `--force`, and the refusal says whether the archive holds the same or a different paper state; with `--force` a restore that installs a different state prints a `WARNING` and names the `pre-restore-*` safety backup of the replaced state; `--root DIR` selects another checkout holding the paper state). A successful restore repoints `last_backup.json` at the restored archive and refreshes `results/paper/status.md` / `status.json` before releasing the lock. Check `python scripts/paper_backup.py list` before restoring. Prune older `paper-daily-*`, `paper-backup-*` or `pre-restore-*` archives with `python scripts/paper_backup.py prune --kind pre-restore --keep N --dry-run` (omit `--dry-run` to delete; the archive referenced by `last_backup.json` is never deleted).
 
 Paper-run state under `results/paper/` and paper data under `data/paper/` are local and
 gitignored. The checked-in research snapshot under `data/` is never written by this workflow, so
@@ -129,7 +129,7 @@ WantedBy=timers.target
 ```
 
 The lock makes overlapping triggers safe (a manual `make paper` during a scheduled run exits with
-code 3). `make paper-data` and `paper_backup.py backup` / `restore` use the same lock and exit with
+code 3). `make paper-data` and `paper_backup.py backup` / `restore` / `prune` (without `--dry-run`) use the same lock and exit with
 code 3 if a run holds it. A crashed run leaves a stale lock that the next run removes automatically (dead pid on
 the same host, or older than `paper_trading.lock_stale_hours`).
 

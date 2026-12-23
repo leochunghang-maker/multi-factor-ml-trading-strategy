@@ -364,6 +364,16 @@ trading is local and simulated only. There is no live-money execution path.
   excluded from state comparison, `paper_backup.py list` still marks the restored archive
   `[same as current state]`. Paper state, thresholds and research numbers are unaffected.
 
+- **`paper_backup.py prune` subcommand with `--dry-run` and recorded-backup protection:**
+  `make paper-daily` rotated `paper-daily-*` archives, but manual `paper-backup-*` archives
+  and `pre-restore-*` safety copies (accumulated by forced restores) had no CLI pruning path,
+  and `prune_backups` had no safeguard against deleting an archive currently referenced by
+  `results/paper/last_backup.json`. Added `prune_backups(..., protected=..., dry_run=...)`,
+  `protected_backup_paths`, and `python scripts/paper_backup.py prune [--kind daily|manual|pre-restore]
+  [--keep N] [--dry-run] [--root DIR]`. Real prunes hold the paper run lock; `--dry-run` is
+  read-only and skips the lock; any archive referenced by `last_backup.json` is never deleted.
+  Paper state, thresholds and research numbers are unaffected.
+
 ## Original structural refactor (May 2026)
 
 - `src/config.py` centralizes the universe, paths, features, split dates, costs and risk
