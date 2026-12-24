@@ -24,6 +24,7 @@ from dashboard.data import (
     load_summary_metrics,
     load_trade_history,
     load_turnover,
+    paper_status_summary,
 )
 
 
@@ -205,8 +206,42 @@ def show_paper_account(status: dict, journal: pd.DataFrame) -> None:
         st.info("No paper account status yet. Run `make paper-daily` or `make paper-status`.")
         return
     st.caption("Simulated paper account (results/paper/); see make paper-status. No real orders or money.")
-    st.markdown(f"**Overall status:** {status.get('overall_status')} · generated {status.get('generated_at')} "
-                f"· completed runs {status.get('completed_runs')}")
+    st.markdown(
+        f"**Overall status:** {status.get('overall_status')} · generated {status.get('generated_at')} "
+        f"· completed runs {status.get('completed_runs')}"
+    )
+    summary = paper_status_summary(status)
+    latest = summary["latest_run"]
+    if latest:
+        cols = st.columns(4)
+        nav_text = f"${latest['nav_end']:,.2f}" if latest["nav_end"] is not None else "N/A"
+        pnl_delta = (
+            f"{latest['pnl_since_previous']:+,.2f} vs prev"
+            if latest["pnl_since_previous"] is not None
+            else None
+        )
+        cols[0].metric("Paper NAV", nav_text, delta=pnl_delta)
+        cols[1].metric("Paper Drawdown", format_metric(latest["drawdown"], percent=True))
+        recon = latest["reconciliation_status"] or "n/a"
+        date_help = f"Reconciliation: {recon}" + (" (drawdown halted)" if latest["drawdown_halted"] else "")
+        cols[2].metric("Latest Signal Date", str(latest["signal_date"] or "N/A"), help=date_help)
+        trades_text = str(latest["trades_filled"]) if latest["trades_filled"] is not None else "N/A"
+        cols[3].metric("Trades Filled", trades_text)
+    ops_lines = []
+    if summary["run_freshness"]:
+        ops_lines.append(f"- **Run freshness:** {summary['run_freshness']}")
+    if summary["backup_freshness"]:
+        ops_lines.append(f"- **Backup freshness:** {summary['backup_freshness']}")
+    if summary["last_gate"]:
+        ops_lines.append(f"- **Last data gate:** {summary['last_gate']}")
+    if summary["tracking"]:
+        ops_lines.append(f"- **Tracking vs frictionless backtest:** {summary['tracking']}")
+    if summary["last_failure"]:
+        ops_lines.append(f"- **Last workflow failure:** {summary['last_failure']}")
+    if ops_lines:
+        st.markdown("\n".join(ops_lines))
+    if summary["catchup"]:
+        st.info(summary["catchup"])
     for alert in status.get("active_alerts", []):
         (st.error if alert.get("severity") == "ERROR" else st.warning)(f"{alert.get('check')}: {alert.get('message')}")
     if not journal.empty:

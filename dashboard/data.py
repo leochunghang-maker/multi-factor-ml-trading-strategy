@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -128,6 +129,149 @@ def load_paper_status() -> dict:
         return build_paper_status(PaperOpsPaths(PAPER_DIR))
     except Exception:  # keep the read-only view rendering with the last written snapshot
         return saved
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None or pd.isna(value):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _optional_int(value: Any) -> int | None:
+    num = _optional_float(value)
+    return int(num) if num is not None else None
+
+
+def _format_run_freshness(freshness: dict[str, Any] | None) -> str | None:
+    if not freshness:
+        return None
+    closed = freshness.get("last_closed_session")
+    if not closed:
+        return None
+    latest_day = freshness.get("latest_signal_date")
+    if latest_day is None:
+        return f"No completed run yet (last closed NYSE session {closed})"
+    lag = _optional_int(freshness.get("sessions_behind")) or 0
+    if lag == 0:
+        return f"Current with last closed NYSE session ({latest_day})"
+    word = "session" if lag == 1 else "sessions"
+    return f"{lag} {word} behind (latest {latest_day}, last closed {closed})"
+
+
+def _format_backup_freshness(backup: dict[str, Any] | None) -> str | None:
+    if not backup:
+        return None
+    findings = backup.get("findings") or []
+    finding_codes = [c for _s, c, _m in findings if isinstance(c, str)]
+    if "paper_backup_unrecorded" in finding_codes:
+        count = len(backup.get("unrecorded_archives") or [])
+        noun = "archive" if count == 1 else "archives"
+        return f"Unrecorded ({count} {noun} on disk; run make paper-backup)"
+    if "paper_backup_record_unreadable" in finding_codes:
+        return "Backup record unreadable (run make paper-backup)"
+    if not (backup.get("last_attempt_status") or backup.get("last_success_at")):
+        return None
+    closed = backup.get("last_closed_session")
+    success_session = backup.get("last_success_session")
+    attempt = backup.get("last_attempt_status")
+    for code, reason in (("paper_backup_missing", "missing"), ("paper_backup_corrupt", "failed integrity check")):
+        if code in finding_codes:
+            archive = backup.get("last_success_archive") or backup.get("archive") or "recorded archive"
+            return f"Recorded archive {archive} {reason}"
+    if attempt == "failed" and not success_session:
+        return f"Last attempt failed at {backup.get('last_attempt_at')} (no successful backup yet)"
+    lag = _optional_int(backup.get("sessions_behind")) or 0
+    if lag == 0:
+        suffix = "; last attempt failed" if attempt == "failed" else ""
+        return f"Current (covers {success_session}, last closed {closed}{suffix})"
+    word = "session" if lag == 1 else "sessions"
+    suffix = "; last attempt failed" if attempt == "failed" else ""
+    return f"{lag} {word} behind (covers {success_session}, last closed {closed}{suffix})"
+
+
+def _format_catchup(status: dict[str, Any]) -> str | None:
+    catchup = status.get("latest_run_catchup") or {}
+    skipped = _optional_int(catchup.get("sessions_skipped")) or 0
+    if skipped <= 0:
+        return None
+    word = "session" if skipped == 1 else "sessions"
+    skipped_dates = [str(d) for d in catchup.get("skipped_sessions") or []]
+    shown = ", ".join(skipped_dates[:5]) + (f" and {len(skipped_dates) - 5} more" if len(skipped_dates) > 5 else "")
+    latest_day = (
+        (status.get("run_freshness") or {}).get("latest_signal_date")
+        or (status.get("latest_run") or {}).get("signal_date")
+        or "the latest run"
+    )
+    return (
+        f"Catch-up gap: {latest_day} followed {catchup.get('previous_signal_date')} after "
+        f"{skipped} skipped NYSE {word} ({shown}); those sessions stay unmarked in the journal."
+    )
+
+
+def _format_tracking(tracking: dict[str, Any] | None) -> str | None:
+    if not tracking:
+        return None
+    gap = _optional_float(tracking.get("hold_gap_bps"))
+    ratio = _optional_float(tracking.get("cost_ratio"))
+    dev = _optional_float(tracking.get("weight_deviation"))
+    gap_text = f"{gap:+.1f} bps" if gap is not None else "n/a"
+    ratio_text = f"{ratio:.2f}" if ratio is not None else "n/a"
+    dev_text = f"{dev:.1%}" if dev is not None else "n/a"
+    return (
+        f"{tracking.get('signal_date')} ({tracking.get('status')}): "
+        f"holding gap {gap_text} · cost ratio {ratio_text} · weight deviation {dev_text}"
+    )
+
+
+def _format_gate(gate: dict[str, Any] | None) -> str | None:
+    if not gate:
+        return None
+    outcome = "BLOCKED" if gate.get("blocked") else "passed"
+    return f"{outcome} ({gate.get('status')}) as of {gate.get('as_of')} on {gate.get('data_dir', '?')}/"
+
+
+def _format_failure(failure: dict[str, Any] | None) -> str | None:
+    if not failure or failure.get("cleared"):
+        return None
+    return f"{failure.get('step')} at {failure.get('failed_at')}: {failure.get('message')}"
+
+
+def paper_status_summary(status: dict[str, Any] | None) -> dict[str, Any]:
+    """Read-only display summary of ``build_paper_status()`` for the Paper Account tab."""
+    if not status:
+        return {
+            "latest_run": None,
+            "run_freshness": None,
+            "backup_freshness": None,
+            "catchup": None,
+            "tracking": None,
+            "last_gate": None,
+            "last_failure": None,
+        }
+    raw_latest = status.get("latest_run") or None
+    latest_run = None
+    if isinstance(raw_latest, dict) and raw_latest:
+        latest_run = {
+            "signal_date": raw_latest.get("signal_date"),
+            "nav_end": _optional_float(raw_latest.get("nav_end")),
+            "pnl_since_previous": _optional_float(raw_latest.get("pnl_since_previous")),
+            "drawdown": _optional_float(raw_latest.get("drawdown")),
+            "trades_filled": _optional_int(raw_latest.get("trades_filled")),
+            "reconciliation_status": raw_latest.get("reconciliation_status"),
+            "drawdown_halted": str(raw_latest.get("drawdown_halted")).lower() in ("true", "1"),
+        }
+    return {
+        "latest_run": latest_run,
+        "run_freshness": _format_run_freshness(status.get("run_freshness")),
+        "backup_freshness": _format_backup_freshness(status.get("backup_freshness")),
+        "catchup": _format_catchup(status),
+        "tracking": _format_tracking(status.get("latest_tracking")),
+        "last_gate": _format_gate(status.get("last_gate")),
+        "last_failure": _format_failure(status.get("last_failure")),
+    }
 
 
 def load_paper_journal() -> pd.DataFrame:
