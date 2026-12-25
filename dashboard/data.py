@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from typing import Any
 
@@ -272,6 +273,86 @@ def paper_status_summary(status: dict[str, Any] | None) -> dict[str, Any]:
         "last_gate": _format_gate(status.get("last_gate")),
         "last_failure": _format_failure(status.get("last_failure")),
     }
+
+
+WEEKLY_REVIEW_COLUMNS = [
+    "week",
+    "start",
+    "end",
+    "runs",
+    "sessions",
+    "missed_sessions",
+    "missed_dates",
+    "pnl",
+    "return",
+    "trades_filled",
+    "turnover_total",
+    "max_drawdown",
+    "gate_checks",
+    "gate_blocked",
+    "gate_warnings",
+    "alerts_total",
+    "cum_gap_bps",
+    "reconciliation_mismatches",
+]
+
+
+def _format_missed_dates(missed: Any, limit: int = 5) -> str:
+    if not isinstance(missed, list) or not missed:
+        return ""
+    dates = [str(item) for item in missed if str(item).strip()]
+    if not dates:
+        return ""
+    shown = ", ".join(dates[:limit])
+    extra = len(dates) - limit
+    return f"{shown} and {extra} more" if extra > 0 else shown
+
+
+def load_paper_weekly_reviews(paper_dir: Path | None = None) -> pd.DataFrame:
+    """Read-only summary table of saved weekly reviews (newest ISO week first).
+
+    Reads ``results/paper/reviews/weekly-*.json`` written by ``make paper-daily``
+    or ``make paper-review``. Handles older review schemas that predate
+    ``sessions``/``missed_sessions``/``gate_warnings`` and skips corrupt files.
+    """
+    reviews_dir = (paper_dir or PAPER_DIR) / "reviews"
+    if not reviews_dir.is_dir():
+        return pd.DataFrame()
+    rows: list[dict[str, Any]] = []
+    for path in sorted(reviews_dir.glob("weekly-*.json")):
+        try:
+            raw = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        sessions_list = raw.get("sessions")
+        missed_list = raw.get("missed_sessions")
+        tracking = raw.get("tracking") if isinstance(raw.get("tracking"), dict) else {}
+        rows.append({
+            "week": str(raw.get("week") or path.stem.removeprefix("weekly-")),
+            "start": str(raw.get("start") or ""),
+            "end": str(raw.get("end") or ""),
+            "runs": _optional_int(raw.get("runs")),
+            "sessions": len(sessions_list) if isinstance(sessions_list, list) else None,
+            "missed_sessions": len(missed_list) if isinstance(missed_list, list) else None,
+            "missed_dates": _format_missed_dates(missed_list),
+            "pnl": _optional_float(raw.get("pnl")),
+            "return": _optional_float(raw.get("return")),
+            "trades_filled": _optional_int(raw.get("trades_filled")),
+            "turnover_total": _optional_float(raw.get("turnover_total")),
+            "max_drawdown": _optional_float(raw.get("max_drawdown")),
+            "gate_checks": _optional_int(raw.get("gate_checks")),
+            "gate_blocked": _optional_int(raw.get("gate_blocked")),
+            "gate_warnings": _optional_int(raw.get("gate_warnings")),
+            "alerts_total": _optional_int(raw.get("alerts_total")),
+            "cum_gap_bps": _optional_float(tracking.get("cum_gap_bps")),
+            "reconciliation_mismatches": _optional_int(raw.get("reconciliation_mismatches")),
+        })
+    if not rows:
+        return pd.DataFrame()
+    frame = pd.DataFrame(rows, columns=WEEKLY_REVIEW_COLUMNS)
+    return frame.sort_values(["start", "week"], ascending=False).reset_index(drop=True)
 
 
 def load_paper_journal() -> pd.DataFrame:

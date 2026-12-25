@@ -109,7 +109,9 @@ def test_working_directory_config_still_wins(tmp_path, monkeypatch) -> None:
 
 
 def test_dashboard_loader_does_not_write_status() -> None:
-    assert "write_paper_status" not in (ROOT / "dashboard" / "data.py").read_text()
+    source = (ROOT / "dashboard" / "data.py").read_text()
+    assert "write_paper_status" not in source
+    assert "write_weekly_review" not in source
 
 
 def test_paper_status_summary_extracts_operational_fields() -> None:
@@ -272,3 +274,106 @@ def test_dashboard_paper_tab_renders_kpis_and_ops_summary(tmp_path, monkeypatch)
     assert "Last data gate:" in markdown_text
     info_text = "\n".join(i.value for i in app.info)
     assert "Catch-up gap:" in info_text
+
+
+def test_load_paper_weekly_reviews_missing_dir_returns_empty(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(dashboard_data, "PAPER_DIR", tmp_path / "results" / "paper")
+    assert dashboard_data.load_paper_weekly_reviews().empty
+
+
+def test_load_paper_weekly_reviews_sorts_and_handles_legacy_and_corrupt(tmp_path, monkeypatch) -> None:
+    reviews_dir = tmp_path / "results" / "paper" / "reviews"
+    reviews_dir.mkdir(parents=True)
+
+    # Older schema: no sessions / missed_sessions / gate_warnings fields
+    (reviews_dir / "weekly-2026-W45.json").write_text(json.dumps({
+        "week": "2026-W45",
+        "start": "2026-11-02",
+        "end": "2026-11-08",
+        "runs": 1,
+        "pnl": -5.57,
+        "return": -0.000058,
+        "trades_filled": 10,
+        "turnover_total": 0.12,
+        "max_drawdown": -0.0505,
+        "gate_checks": 1,
+        "gate_blocked": 0,
+        "alerts_total": 0,
+        "reconciliation_mismatches": 0,
+        "tracking": {"cum_gap_bps": None},
+    }))
+    # Current schema with >5 missed sessions to test truncation and tracking gap
+    (reviews_dir / "weekly-2026-W46.json").write_text(json.dumps({
+        "week": "2026-W46",
+        "start": "2026-11-09",
+        "end": "2026-11-15",
+        "runs": 0,
+        "sessions": ["2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13", "2026-11-14"],
+        "missed_sessions": ["2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13", "2026-11-14"],
+        "pnl": None,
+        "return": None,
+        "trades_filled": 0,
+        "turnover_total": 0.0,
+        "max_drawdown": None,
+        "gate_checks": 2,
+        "gate_blocked": 1,
+        "gate_warnings": 1,
+        "alerts_total": 1,
+        "reconciliation_mismatches": 0,
+        "tracking": {"cum_gap_bps": -3.5},
+    }))
+    # Corrupt JSON, non-dict JSON, and unrelated file must all be ignored cleanly
+    (reviews_dir / "weekly-2026-W47.json").write_text("{not valid json")
+    (reviews_dir / "weekly-2026-W48.json").write_text("[1, 2, 3]")
+    (reviews_dir / "notes.json").write_text(json.dumps({"week": "ignored"}))
+
+    monkeypatch.setattr(dashboard_data, "PAPER_DIR", tmp_path / "results" / "paper")
+    frame = dashboard_data.load_paper_weekly_reviews()
+    assert list(frame["week"]) == ["2026-W46", "2026-W45"]
+
+    newest = frame.iloc[0]
+    assert newest["runs"] == 0
+    assert newest["sessions"] == 6
+    assert newest["missed_sessions"] == 6
+    assert "and 1 more" in newest["missed_dates"]
+    assert newest["gate_blocked"] == 1
+    assert newest["gate_warnings"] == 1
+    assert newest["cum_gap_bps"] == -3.5
+
+    older = frame.iloc[1]
+    assert older["runs"] == 1
+    assert older["pnl"] == -5.57
+    assert older["missed_dates"] == ""
+
+
+def test_dashboard_paper_tab_renders_weekly_reviews(tmp_path, monkeypatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    paths = _paper_account(tmp_path, "2026-11-06")
+    paths.reviews.mkdir(parents=True)
+    (paths.reviews / "weekly-2026-W46.json").write_text(json.dumps({
+        "week": "2026-W46",
+        "start": "2026-11-09",
+        "end": "2026-11-15",
+        "runs": 0,
+        "sessions": ["2026-11-09", "2026-11-10"],
+        "missed_sessions": ["2026-11-09", "2026-11-10"],
+        "pnl": None,
+        "return": None,
+        "trades_filled": 0,
+        "gate_checks": 1,
+        "gate_blocked": 0,
+        "gate_warnings": 0,
+        "alerts_total": 0,
+        "tracking": {"cum_gap_bps": None},
+    }))
+    monkeypatch.setattr(dashboard_data, "PAPER_DIR", paths.root)
+
+    app = AppTest.from_file(str(ROOT / "dashboard" / "app.py"), default_timeout=60).run()
+    assert not app.exception, app.exception
+    subheaders = [s.value for s in app.subheader]
+    assert "Weekly Reviews" in subheaders
+    review_frames = [df.value for df in app.dataframe if "week" in df.value.columns]
+    assert len(review_frames) == 1
+    assert list(review_frames[0]["week"]) == ["2026-W46"]
+    assert list(review_frames[0]["missed_sessions"]) == [2]

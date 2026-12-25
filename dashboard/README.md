@@ -31,8 +31,10 @@ streamlit run dashboard/app.py
   alerts) written by `make paper-daily` / `make paper-status`. Its overall status, latest run KPIs, run/backup freshness, catch-up gaps, data-gate status,
   paper-vs-backtest tracking, and active alerts are recomputed from those files when the page
   renders, the same way `make paper-status` builds them, so missed sessions show even if
-  `status.json` was written earlier. The tab writes
-  nothing; if the status cannot be recomputed it shows the saved `status.json`.
+  `status.json` was written earlier. It also renders saved weekly reviews from
+  `results/paper/reviews/weekly-*.json` (written by `make paper-daily` / `make paper-review`),
+  showing weekly PnL, completed runs, missed NYSE sessions, data-gate counts, and tracking gap.
+  The tab writes nothing; if the status cannot be recomputed it shows the saved `status.json`.
 
 Sections whose local files have not been generated show "No data available".
 

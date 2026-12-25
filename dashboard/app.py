@@ -16,6 +16,7 @@ from dashboard.data import (
     load_live_signals,
     load_paper_journal,
     load_paper_status,
+    load_paper_weekly_reviews,
     load_portfolio_exposure,
     load_position_snapshot,
     load_rolling_risk,
@@ -197,10 +198,14 @@ def main() -> None:
     with tabs[3]:
         show_table("Simulated Execution Log", execution_log.tail(50).sort_index(ascending=False))
     with tabs[4]:
-        show_paper_account(load_paper_status(), load_paper_journal())
+        show_paper_account(load_paper_status(), load_paper_journal(), load_paper_weekly_reviews())
 
 
-def show_paper_account(status: dict, journal: pd.DataFrame) -> None:
+def show_paper_account(
+    status: dict,
+    journal: pd.DataFrame,
+    weekly_reviews: pd.DataFrame | None = None,
+) -> None:
     """Read-only view of results/paper/ (simulated paper account; see make paper-status)."""
     if not status:
         st.info("No paper account status yet. Run `make paper-daily` or `make paper-status`.")
@@ -251,6 +256,32 @@ def show_paper_account(status: dict, journal: pd.DataFrame) -> None:
     show_table("Paper Journal", journal.tail(20).sort_index(ascending=False))
     show_table("Recent Alerts", pd.DataFrame(status.get("recent_alerts", [])),
                ["timestamp", "severity", "kind", "signal_date", "message"])
+    reviews = weekly_reviews if weekly_reviews is not None else pd.DataFrame()
+    if reviews.empty:
+        st.subheader("Weekly Reviews")
+        st.info("No weekly reviews yet. Run `make paper-review` or `make paper-daily`.")
+    else:
+        show_table(
+            "Weekly Reviews",
+            reviews,
+            [
+                "week",
+                "start",
+                "end",
+                "runs",
+                "sessions",
+                "missed_sessions",
+                "missed_dates",
+                "pnl",
+                "return",
+                "trades_filled",
+                "gate_checks",
+                "gate_blocked",
+                "gate_warnings",
+                "alerts_total",
+                "cum_gap_bps",
+            ],
+        )
 
 
 if __name__ == "__main__":
