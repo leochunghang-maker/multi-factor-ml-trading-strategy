@@ -33,7 +33,9 @@ streamlit run dashboard/app.py
   renders, the same way `make paper-status` builds them, so missed sessions show even if
   `status.json` was written earlier. It also renders saved weekly reviews from
   `results/paper/reviews/weekly-*.json` (written by `make paper-daily` / `make paper-review`),
-  showing weekly PnL, completed runs, missed NYSE sessions, data-gate counts, and tracking gap.
+  showing weekly PnL, completed runs, missed NYSE sessions, data-gate counts, and tracking gap,
+  plus per-run paper-vs-backtest tracking history from `results/paper/tracking.csv` and
+  pre-run NYSE data-gate history from `results/paper/gate_history.csv`.
   The tab writes nothing; if the status cannot be recomputed it shows the saved `status.json`.
 
 Sections whose local files have not been generated show "No data available".

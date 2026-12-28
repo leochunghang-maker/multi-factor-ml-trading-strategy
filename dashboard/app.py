@@ -14,8 +14,10 @@ from dashboard.data import (
     book_headline_metrics,
     load_execution_log,
     load_live_signals,
+    load_paper_gate_history,
     load_paper_journal,
     load_paper_status,
+    load_paper_tracking,
     load_paper_weekly_reviews,
     load_portfolio_exposure,
     load_position_snapshot,
@@ -198,13 +200,21 @@ def main() -> None:
     with tabs[3]:
         show_table("Simulated Execution Log", execution_log.tail(50).sort_index(ascending=False))
     with tabs[4]:
-        show_paper_account(load_paper_status(), load_paper_journal(), load_paper_weekly_reviews())
+        show_paper_account(
+            load_paper_status(),
+            load_paper_journal(),
+            load_paper_weekly_reviews(),
+            load_paper_tracking(),
+            load_paper_gate_history(),
+        )
 
 
 def show_paper_account(
     status: dict,
     journal: pd.DataFrame,
     weekly_reviews: pd.DataFrame | None = None,
+    tracking: pd.DataFrame | None = None,
+    gate_history: pd.DataFrame | None = None,
 ) -> None:
     """Read-only view of results/paper/ (simulated paper account; see make paper-status)."""
     if not status:
@@ -280,6 +290,47 @@ def show_paper_account(
                 "gate_warnings",
                 "alerts_total",
                 "cum_gap_bps",
+            ],
+        )
+    tracking_frame = tracking if tracking is not None else pd.DataFrame()
+    if tracking_frame.empty:
+        st.subheader("Paper vs Backtest Tracking")
+        st.info("No tracking rows yet. Run `make paper-daily` or `make paper-status`.")
+    else:
+        show_table(
+            "Paper vs Backtest Tracking",
+            tracking_frame.head(20),
+            [
+                "signal_date",
+                "prev_signal_date",
+                "status",
+                "paper_hold_return",
+                "shadow_hold_return",
+                "hold_gap_bps",
+                "traded_fraction",
+                "realized_cost_bps_traded",
+                "modeled_cost_bps_traded",
+                "cost_ratio",
+                "weight_deviation",
+                "halted",
+            ],
+        )
+    gates_frame = gate_history if gate_history is not None else pd.DataFrame()
+    if gates_frame.empty:
+        st.subheader("Data Gate History")
+        st.info("No data-gate checks recorded yet. Run `make paper-daily`.")
+    else:
+        show_table(
+            "Data Gate History",
+            gates_frame.head(20),
+            [
+                "checked_at",
+                "as_of",
+                "status",
+                "blocked",
+                "errors",
+                "warnings",
+                "run_id",
             ],
         )
 

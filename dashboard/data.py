@@ -355,6 +355,66 @@ def load_paper_weekly_reviews(paper_dir: Path | None = None) -> pd.DataFrame:
     return frame.sort_values(["start", "week"], ascending=False).reset_index(drop=True)
 
 
+PAPER_TRACKING_COLUMNS = [
+    "signal_date",
+    "prev_signal_date",
+    "status",
+    "paper_hold_return",
+    "shadow_hold_return",
+    "hold_gap_bps",
+    "missing_target_weight",
+    "traded_fraction",
+    "realized_cost_bps_traded",
+    "modeled_cost_bps_traded",
+    "cost_ratio",
+    "weight_deviation",
+    "halted",
+]
+
+PAPER_GATE_HISTORY_COLUMNS = [
+    "checked_at",
+    "as_of",
+    "status",
+    "blocked",
+    "errors",
+    "warnings",
+    "run_id",
+]
+
+
+def _read_paper_csv(path: Path, columns: list[str], sort_column: str) -> pd.DataFrame:
+    if not path.exists():
+        return pd.DataFrame()
+    try:
+        frame = pd.read_csv(path)
+    except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError):
+        return pd.DataFrame()
+    if frame.empty:
+        return pd.DataFrame()
+    frame = frame.reindex(columns=columns)
+    order = frame[sort_column].fillna("").astype(str)
+    return frame.iloc[order.argsort(kind="mergesort")[::-1]].reset_index(drop=True)
+
+
+def load_paper_tracking(paper_dir: Path | None = None) -> pd.DataFrame:
+    """Read-only per-run paper-vs-backtest tracking history (newest signal date first).
+
+    Reads ``results/paper/tracking.csv`` written by ``make paper-daily`` or
+    ``make paper-status``. Handles missing, empty, legacy, or corrupt files.
+    """
+    return _read_paper_csv((paper_dir or PAPER_DIR) / "tracking.csv", PAPER_TRACKING_COLUMNS, "signal_date")
+
+
+def load_paper_gate_history(paper_dir: Path | None = None) -> pd.DataFrame:
+    """Read-only pre-run NYSE data-gate history (newest check first).
+
+    Reads ``results/paper/gate_history.csv`` written by ``make paper-daily``.
+    Handles older schemas that predate the ``warnings`` column as well as
+    missing, empty, or corrupt files.
+    """
+    return _read_paper_csv((paper_dir or PAPER_DIR) / "gate_history.csv", PAPER_GATE_HISTORY_COLUMNS, "checked_at")
+
+
 def load_paper_journal() -> pd.DataFrame:
     return read_csv(PAPER_DIR / "journal.csv", ["signal_date"])
 

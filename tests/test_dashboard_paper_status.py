@@ -377,3 +377,83 @@ def test_dashboard_paper_tab_renders_weekly_reviews(tmp_path, monkeypatch) -> No
     assert len(review_frames) == 1
     assert list(review_frames[0]["week"]) == ["2026-W46"]
     assert list(review_frames[0]["missed_sessions"]) == [2]
+
+
+def test_load_paper_tracking_and_gate_history_missing_empty_or_corrupt(tmp_path, monkeypatch) -> None:
+    paper_dir = tmp_path / "results" / "paper"
+    monkeypatch.setattr(dashboard_data, "PAPER_DIR", paper_dir)
+    assert dashboard_data.load_paper_tracking().empty
+    assert dashboard_data.load_paper_gate_history().empty
+
+    paper_dir.mkdir(parents=True)
+    # Empty files (0-byte and header-only)
+    (paper_dir / "tracking.csv").write_text("")
+    (paper_dir / "gate_history.csv").write_text("checked_at,as_of,status,blocked,errors,run_id\n")
+    assert dashboard_data.load_paper_tracking().empty
+    assert dashboard_data.load_paper_gate_history().empty
+
+    # Corrupt CSV
+    (paper_dir / "tracking.csv").write_text('signal_date,status\n"unclosed')
+    assert dashboard_data.load_paper_tracking().empty
+
+
+def test_load_paper_tracking_and_gate_history_sort_and_legacy_schema(tmp_path, monkeypatch) -> None:
+    paper_dir = tmp_path / "results" / "paper"
+    paper_dir.mkdir(parents=True)
+    (paper_dir / "tracking.csv").write_text(
+        "signal_date,prev_signal_date,status,paper_hold_return,shadow_hold_return,hold_gap_bps,"
+        "missing_target_weight,traded_fraction,realized_cost_bps_traded,modeled_cost_bps_traded,"
+        "cost_ratio,weight_deviation,halted\n"
+        "2026-11-05,,FIRST_RUN,,,,,0.03,17.0,17.0,1.0,0.01,False\n"
+        "2026-11-06,2026-11-05,OK,0.005,0.0051,-1.0,0.0,0.02,18.0,17.0,1.06,0.012,False\n"
+    )
+    # Legacy gate_history.csv without the warnings column
+    (paper_dir / "gate_history.csv").write_text(
+        "checked_at,as_of,status,blocked,errors,run_id\n"
+        "2026-11-05T22:00:00+00:00,2026-11-05,WARNING,False,0,run_1\n"
+        "2026-11-06T22:00:00+00:00,2026-11-06,OK,False,0,run_2\n"
+    )
+    monkeypatch.setattr(dashboard_data, "PAPER_DIR", paper_dir)
+
+    tracking = dashboard_data.load_paper_tracking()
+    assert list(tracking["signal_date"]) == ["2026-11-06", "2026-11-05"]
+    assert tracking.iloc[0]["hold_gap_bps"] == -1.0
+    assert list(tracking.columns) == dashboard_data.PAPER_TRACKING_COLUMNS
+
+    gates = dashboard_data.load_paper_gate_history()
+    assert list(gates["run_id"]) == ["run_2", "run_1"]
+    assert list(gates.columns) == dashboard_data.PAPER_GATE_HISTORY_COLUMNS
+    assert gates["warnings"].isna().all()
+
+
+def test_dashboard_paper_tab_renders_tracking_and_gate_history(tmp_path, monkeypatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    paths = _paper_account(tmp_path, "2026-11-06")
+    (paths.root / "tracking.csv").write_text(
+        "signal_date,prev_signal_date,status,paper_hold_return,shadow_hold_return,hold_gap_bps,"
+        "missing_target_weight,traded_fraction,realized_cost_bps_traded,modeled_cost_bps_traded,"
+        "cost_ratio,weight_deviation,halted\n"
+        "2026-11-06,2026-11-05,OK,0.005,0.0051,-1.0,0.0,0.02,18.0,17.0,1.06,0.012,False\n"
+    )
+    (paths.root / "gate_history.csv").write_text(
+        "checked_at,as_of,status,blocked,errors,warnings,run_id\n"
+        "2026-11-06T22:00:00+00:00,2026-11-06,OK,False,0,0,run_2\n"
+    )
+    monkeypatch.setattr(dashboard_data, "PAPER_DIR", paths.root)
+
+    app = AppTest.from_file(str(ROOT / "dashboard" / "app.py"), default_timeout=60).run()
+    assert not app.exception, app.exception
+    subheaders = [s.value for s in app.subheader]
+    assert "Paper vs Backtest Tracking" in subheaders
+    assert "Data Gate History" in subheaders
+
+    tracking_frames = [df.value for df in app.dataframe if "hold_gap_bps" in df.value.columns]
+    assert len(tracking_frames) == 1
+    assert list(tracking_frames[0]["signal_date"]) == ["2026-11-06"]
+    assert list(tracking_frames[0]["hold_gap_bps"]) == [-1.0]
+
+    gate_frames = [df.value for df in app.dataframe if "checked_at" in df.value.columns and "run_id" in df.value.columns]
+    assert len(gate_frames) == 1
+    assert list(gate_frames[0]["run_id"]) == ["run_2"]
+    assert list(gate_frames[0]["warnings"]) == [0]
