@@ -72,6 +72,7 @@ def test_compile_targets_include_all_cli_scripts_and_compile_cleanly():
     assert expected_scripts.issubset(script_names)
     for required in ("run_paper_daily.py", "paper_status.py", "paper_backup.py", "paper_weekly_review.py"):
         assert required in script_names
+    assert (smoke.PROJECT_ROOT / "src" / "operations" / "health.py") in targets
 
     runner = smoke.SmokeTestRunner()
     runner.compile_python_files(targets)

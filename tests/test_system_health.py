@@ -8,7 +8,9 @@ from src.operations.health import (
     check_latest_snapshot,
     check_operational_files,
     check_required_files,
+    health_exit_code,
     health_overall_status,
+    main as health_main,
     operational_file_list,
     save_system_status_report,
 )
@@ -208,3 +210,70 @@ def test_checked_in_system_status_has_no_generated_at() -> None:
     assert "Generated at:" not in text
     assert "Scope: checkout" in text
 
+
+
+def test_health_exit_code_matches_severity_and_strict_flag() -> None:
+    assert health_exit_code("OK") == 0
+    assert health_exit_code("OK", strict=True) == 0
+    assert health_exit_code("WARNING") == 0
+    assert health_exit_code("WARNING", strict=True) == 1
+    assert health_exit_code("ERROR") == 1
+    assert health_exit_code("ERROR", strict=True) == 1
+
+
+def test_health_cli_exit_codes_and_no_write(tmp_path, monkeypatch, capsys) -> None:
+    checkout_report = tmp_path / "reports" / "system_status.md"
+    local_report = tmp_path / "results" / "operations" / "local_system_status.md"
+    json_path = tmp_path / "results" / "operations" / "latest_system_status.json"
+    monkeypatch.setattr("src.operations.health.SYSTEM_STATUS_REPORT_PATH", str(checkout_report))
+    monkeypatch.setattr("src.operations.health.LOCAL_SYSTEM_STATUS_REPORT_PATH", str(local_report))
+    monkeypatch.setattr("src.operations.health.SYSTEM_STATUS_JSON_PATH", str(json_path))
+
+    def fake_status(overall: str):
+        return {
+            "generated_at": "2026-12-30T00:00:00+00:00",
+            "scope": "local",
+            "overall_status": overall,
+            "findings": [],
+            "latest_portfolio_state": {},
+            "latest_execution_status": {"recent_rejections": 0, "recent_failures": 0},
+            "data_inputs": {"status": overall, "as_of": "2026-10-30"},
+        }
+
+    # --no-write + WARNING: exits 0 normally, 1 with --strict, and writes no files.
+    monkeypatch.setattr("src.operations.health.build_health_status", lambda checkout_only=False: fake_status("WARNING"))
+    assert health_main(["--no-write"]) == 0
+    out = capsys.readouterr().out
+    assert "System status: WARNING (local)" in out
+    assert "Report saved to" not in out
+    assert not local_report.exists()
+    assert not json_path.exists()
+
+    assert health_main(["--no-write", "--strict"]) == 1
+    capsys.readouterr()
+
+    # ERROR exits 1 even without --strict, and writes both files atomically when --no-write is absent.
+    monkeypatch.setattr("src.operations.health.build_health_status", lambda checkout_only=False: fake_status("ERROR"))
+    assert health_main([]) == 1
+    out = capsys.readouterr().out
+    assert "System status: ERROR (local)" in out
+    assert local_report.exists()
+    assert json_path.exists()
+    assert not list(local_report.parent.glob("*.tmp"))
+
+
+def test_health_cli_json_and_checkout_no_write(tmp_path, monkeypatch, capsys) -> None:
+    import json
+
+    checkout_report = tmp_path / "reports" / "system_status.md"
+    json_path = tmp_path / "results" / "operations" / "latest_system_status.json"
+    monkeypatch.setattr("src.operations.health.SYSTEM_STATUS_REPORT_PATH", str(checkout_report))
+    monkeypatch.setattr("src.operations.health.SYSTEM_STATUS_JSON_PATH", str(json_path))
+
+    rc = health_main(["--checkout", "--no-write", "--strict", "--json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["scope"] == "checkout"
+    assert payload["overall_status"] == "OK"
+    assert not checkout_report.exists()
+    assert not json_path.exists()

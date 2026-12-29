@@ -158,9 +158,13 @@ Use this to test whether the operating process remains stable through many dates
 Run:
 
 ```bash
-python src/operations/health.py              # local view -> results/operations/local_system_status.md
-python src/operations/health.py --checkout   # committed checkout view -> reports/system_status.md
+python src/operations/health.py                         # local view -> results/operations/local_system_status.md
+python src/operations/health.py --checkout              # committed checkout view -> reports/system_status.md
+python src/operations/health.py --checkout --no-write --strict  # read-only check; exit 1 on WARNING or ERROR
+python src/operations/health.py --no-write --json       # print the status payload as JSON without writing files
 ```
+
+`health.py` exits `1` on `ERROR` (and also on `WARNING` when `--strict` is passed), matching `src/check_data.py`.
 
 The monitor checks stale data, missing files, a missed paper close after the latest completed run, abnormal turnover, abnormal exposure, excessive drawdown, concentration, and execution failures. `make health` (no `--checkout`) does not overwrite the committed checkout report.
 

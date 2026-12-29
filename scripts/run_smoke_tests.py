@@ -209,6 +209,7 @@ def compile_targets(root: Path = PROJECT_ROOT) -> list[Path]:
         root / "dashboard" / "app.py",
         root / "src" / "check_data.py",
         root / "src" / "check_doc_metrics.py",
+        root / "src" / "operations" / "health.py",
     ]
 
 

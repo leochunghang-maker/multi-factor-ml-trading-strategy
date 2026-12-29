@@ -285,10 +285,7 @@ def build_health_status(*, checkout_only: bool = False) -> dict[str, Any]:
     return status
 
 
-def save_system_status_report(status: dict[str, Any]) -> Path:
-    Path(SYSTEM_STATUS_JSON_PATH).parent.mkdir(parents=True, exist_ok=True)
-    Path(SYSTEM_STATUS_JSON_PATH).write_text(json.dumps(status, indent=2, sort_keys=True, default=str))
-
+def render_system_status_report(status: dict[str, Any]) -> str:
     scope = status.get("scope", "local")
     if scope == "checkout":
         scope_line = (
@@ -356,24 +353,41 @@ def save_system_status_report(status: dict[str, Any]) -> Path:
         "- Paper account status: `results/paper/status.md` (`make paper-status`; local, gitignored)",
         f"- Structured log: `{STRUCTURED_LOG_PATH}`",
     ])
+    return "\n".join(lines) + "\n"
+
+
+def save_system_status_report(status: dict[str, Any]) -> Path:
+    from src.operations.paper_ops import write_json_atomic, write_text_atomic
+
+    write_json_atomic(Path(SYSTEM_STATUS_JSON_PATH), status)
+    scope = status.get("scope", "local")
     # Checkout view is the committed reports/system_status.md. Local paper/sim
     # health must not overwrite it with machine-specific NAV.
     report_path = Path(
         SYSTEM_STATUS_REPORT_PATH if scope == "checkout" else LOCAL_SYSTEM_STATUS_REPORT_PATH
     )
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text("\n".join(lines) + "\n")
+    write_text_atomic(report_path, render_system_status_report(status))
     return report_path
 
 
-def main(argv: list[str] | None = None) -> None:
+def health_exit_code(overall_status: str, *, strict: bool = False) -> int:
+    """Exit 1 on ERROR, and also on WARNING when ``strict`` is set (matches src/check_data.py)."""
+    if overall_status == "ERROR":
+        return 1
+    if strict and overall_status == "WARNING":
+        return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Write a system health report and results/operations/latest_system_status.json. "
+            "Check system health and write the Markdown report plus "
+            "results/operations/latest_system_status.json. "
             "Without --checkout, local paper/sim artifacts are scored when present and the "
             "Markdown report is written to results/operations/local_system_status.md. "
             "With --checkout, only committed artifacts are scored and the report is written "
-            "to reports/system_status.md."
+            "to reports/system_status.md. Exits 1 on ERROR (and on WARNING with --strict)."
         )
     )
     parser.add_argument(
@@ -384,12 +398,32 @@ def main(argv: list[str] | None = None) -> None:
             "Use this when writing the committed reports/system_status.md."
         ),
     )
+    parser.add_argument(
+        "--no-write",
+        action="store_true",
+        help="Check health without writing the Markdown or JSON report files.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the health status payload as JSON to stdout.",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit 1 on WARNING as well as ERROR.",
+    )
     args = parser.parse_args(argv)
     status = build_health_status(checkout_only=args.checkout)
-    report_path = save_system_status_report(status)
-    print(f"System status: {status['overall_status']} ({status['scope']})")
-    print(f"Report saved to {report_path}")
+    report_path = None if args.no_write else save_system_status_report(status)
+    if args.json:
+        print(json.dumps(status, indent=2, sort_keys=True, default=str))
+    else:
+        print(f"System status: {status['overall_status']} ({status['scope']})")
+        if report_path is not None:
+            print(f"Report saved to {report_path}")
+    return health_exit_code(status["overall_status"], strict=args.strict)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
