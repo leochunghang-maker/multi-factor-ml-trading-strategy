@@ -48,7 +48,9 @@ The workflow performs:
    retrained, so a refreshed dataset is never scored by a stale model),
 6. signal and portfolio safety checks,
 7. simulated broker execution with reconciliation against the previous run, a dated snapshot in
-   `results/paper/runs/<date>/`, and ledger/journal rows in `results/paper/`,
+   `results/paper/runs/<date>/`, and ledger/journal rows in `results/paper/` (if execution or
+   publishing the dated snapshot fails, the simulation state from before this invocation is restored,
+   together with the previous run folder when a `--force` replacement fails),
 8. risk report generation,
 9. dashboard/report update and system health status update (reconciliation mismatches are ERROR).
 

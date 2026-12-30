@@ -178,6 +178,75 @@ def test_failed_execution_restores_state_and_leaves_no_run(env) -> None:
     assert _run(paths, fake, "2026-11-03")["reconciliation_status"] == "OK"
 
 
+def _file_snapshot(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    ("existing", "force", "failure"),
+    [
+        ("none", False, "publish"),
+        ("previous", False, "publish"),
+        ("previous", False, "move_rollback"),
+        ("previous", True, "publish"),
+        ("previous", True, "retire"),
+        ("previous", True, "move_rollback"),
+        ("previous", True, "interrupt"),
+    ],
+)
+def test_failed_publish_restores_simulation_and_previous_run(env, monkeypatch, existing, force, failure) -> None:
+    import os
+
+    paths, fake = env
+    if existing == "previous":
+        _run(paths, fake, "2026-11-02")
+        if force:
+            _run(paths, fake, "2026-11-03")
+    day = "2026-11-02" if existing == "none" else "2026-11-03"
+    sim_before = _file_snapshot(fake.root)
+    runs_before = _file_snapshot(paths.runs) if paths.runs.exists() else {}
+    audit_before = {
+        p: p.read_bytes() if p.exists() else None
+        for p in [paths.ledger, paths.journal_csv, paths.journal_md]
+    }
+    run_id = "failing"
+    final = paths.run_dir(day)
+    staging = paths.runs / f".staging-{day}-{run_id}"
+    original_replace = os.replace
+
+    def failing_replace(src, dst):
+        src, dst = Path(src), Path(dst)
+        if failure in ("publish", "interrupt") and src == staging and dst == final:
+            if failure == "interrupt":
+                raise KeyboardInterrupt("simulated publish failure")
+            raise OSError("simulated publish failure")
+        if failure == "retire" and src == final:
+            raise OSError("simulated publish failure")
+        if failure == "move_rollback" and src == staging / "state_before_this_invocation":
+            raise OSError("simulated publish failure")
+        return original_replace(src, dst)
+
+    error = KeyboardInterrupt if failure == "interrupt" else OSError
+    with monkeypatch.context() as patch:
+        patch.setattr("src.operations.paper_ops.os.replace", failing_replace)
+        with pytest.raises(error, match="simulated publish failure"):
+            _run(paths, fake, day, force=force, run_id=run_id)
+
+    assert _file_snapshot(fake.root) == sim_before
+    assert _file_snapshot(paths.runs) == runs_before
+    assert not [p for p in paths.runs.iterdir() if p.name.startswith(".")]
+    for p, content in audit_before.items():
+        assert (p.read_bytes() if p.exists() else None) == content
+
+    out = _run(paths, fake, day, force=force)
+    assert out["status"] == "COMPLETED"
+    assert out["reconciliation_status"] == ("NO_PREVIOUS_RUN" if existing == "none" else "OK")
+    assert fake.state()["positions"] == {"AAA": 10.0 if existing == "none" else 20.0}
+    assert _history_rows(fake) == (1 if existing == "none" else 2)
+    assert not (final / "state_before_this_invocation").exists()
+    assert not [p for p in paths.runs.iterdir() if p.name.startswith(".")]
+
+
 def test_reconciliation_detects_tampered_starting_state(env) -> None:
     paths, fake = env
     _run(paths, fake, "2026-11-02")

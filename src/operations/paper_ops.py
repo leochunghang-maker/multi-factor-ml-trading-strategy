@@ -531,8 +531,9 @@ def run_paper_day(
     """Run ``execute`` once per signal date with snapshots, reconciliation and journal.
 
     Returns a summary dict with ``status`` in {COMPLETED, SKIPPED}. Raises
-    PaperRunBlocked for gate/order/reconciliation blocks; any exception inside
-    ``execute`` restores the simulation state files and leaves no run folder.
+    PaperRunBlocked for gate/order/reconciliation blocks; any exception raised inside
+    ``execute`` or while persisting the run folder restores the simulation state files and
+    any previous run folder, and removes the staging folders.
     """
     paths = paths or PaperOpsPaths.default()
     sim = sim or SimulationFiles.default()
@@ -579,6 +580,8 @@ def run_paper_day(
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
+    rollback = current_backup
+    retired: Path | None = None
     try:
         end = broker_state(sim.broker_state)
         fills = read_csv_safe(sim.fills)
@@ -621,22 +624,35 @@ def run_paper_day(
         if catchup is not None:
             meta["catchup"] = catchup
         write_json_atomic(staging / "run.json", meta)
-        shutil.rmtree(current_backup, ignore_errors=True)
+        # Keep the rollback copy out of the published run, but retain it until the
+        # new run folder is in place. Hidden .staging- folders are excluded from backups.
+        rollback_copy = paths.runs / f".staging-rollback-{day}-{run_id}"
+        os.replace(current_backup, rollback_copy)
+        rollback = rollback_copy
 
         final = paths.run_dir(day)
-        retired = None
         if final.exists():
-            retired = paths.runs / f".replaced-{day}-{run_id}"
-            os.replace(final, retired)
+            retired_path = paths.runs / f".replaced-{day}-{run_id}"
+            os.replace(final, retired_path)
+            retired = retired_path
         os.replace(staging, final)
-        if retired is not None:
-            shutil.rmtree(retired, ignore_errors=True)
     except BaseException:
-        # Persisting failed after the simulation ran: roll the simulation back too.
-        if current_backup.exists():
-            restore_state(current_backup)
+        # Persisting failed after the simulation ran: restore the previous run folder
+        # (if this was a replacement) and roll the simulation back too.
+        try:
+            if rollback.exists():
+                restore_state(rollback)
+        finally:
+            if retired is not None:
+                os.replace(retired, final)
         shutil.rmtree(staging, ignore_errors=True)
+        if rollback != current_backup:
+            shutil.rmtree(rollback, ignore_errors=True)
         raise
+
+    if retired is not None:
+        shutil.rmtree(retired, ignore_errors=True)
+    shutil.rmtree(rollback, ignore_errors=True)
 
     if post_issues:
         write_json_atomic(paths.reconciliation, {
