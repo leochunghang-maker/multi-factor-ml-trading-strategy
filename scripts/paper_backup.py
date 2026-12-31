@@ -93,11 +93,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def ops_paths_for_root(root: str | None) -> PaperOpsPaths:
     """`results/paper` under `root` (the usual default layout when `root` is None)."""
-    if root is None:
-        return PaperOpsPaths.default()
-    from src.config import PAPER_OPS_DIR
-
-    return PaperOpsPaths(Path(root) / PAPER_OPS_DIR)
+    return PaperOpsPaths.for_root(root)
 
 
 def lock_settings_for_root(root: str | None) -> dict | None:

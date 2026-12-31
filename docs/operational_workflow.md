@@ -168,6 +168,16 @@ python src/operations/health.py --no-write --json       # print the status paylo
 
 `health.py` exits `1` on `ERROR` (and also on `WARNING` when `--strict` is passed), matching `src/check_data.py`.
 
+For read-only inspection or scripting of the paper account status and weekly review (without touching files under `results/paper/`):
+
+```bash
+python scripts/paper_status.py --no-write --strict           # read-only check; exit 1 on active ERROR
+python scripts/paper_status.py --no-write --json             # print the paper status payload as JSON
+python scripts/paper_weekly_review.py --no-write --json      # print the current week's review as JSON
+```
+
+Both scripts also accept `--root DIR` to inspect `results/paper/` in another checkout, matching `scripts/paper_backup.py`.
+
 The monitor checks stale data, missing files, a missed paper close after the latest completed run, abnormal turnover, abnormal exposure, excessive drawdown, concentration, and execution failures. `make health` (no `--checkout`) does not overwrite the committed checkout report.
 
 ## Reproducibility

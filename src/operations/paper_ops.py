@@ -80,6 +80,15 @@ class PaperOpsPaths:
 
         return cls(Path(PAPER_OPS_DIR))
 
+    @classmethod
+    def for_root(cls, root: str | Path | None = None) -> "PaperOpsPaths":
+        """`results/paper` under ``root`` (or the default layout when ``root`` is None)."""
+        if root is None:
+            return cls.default()
+        from src.config import PAPER_OPS_DIR
+
+        return cls(Path(root) / PAPER_OPS_DIR)
+
     @property
     def runs(self) -> Path:
         return self.root / "runs"
