@@ -15,7 +15,8 @@ archive against it (and refuses absolute paths, ``..``, links and members that
 are not listed). ``restore`` verifies first, refuses to overwrite existing state
 unless ``force=True`` (then it saves a safety backup of the current state
 first), extracts into a staging folder, re-checks every hash, and only then
-swaps the folders into place.
+swaps the folders into place. The previous state is kept aside until every
+source is installed and is put back if the swap fails.
 """
 
 from __future__ import annotations
@@ -196,6 +197,128 @@ def _existing_state(sources: list[str], root: Path) -> list[str]:
     return sorted(collect_files(sources, root))
 
 
+class _RollbackIncomplete(BackupError):
+    pass
+
+
+def _swap_restored_state(
+    root: Path,
+    staging: Path,
+    previous: Path,
+    sources: list[str],
+    safety: Path | None,
+) -> None:
+    """Install staged state, keeping the previous state until every source is installed.
+
+    Whole directories for "dir/" sources, top-level files for "dir/*". On failure
+    the installed state is removed and the previous state is moved back in reverse
+    order. A failed swap raises BackupError.
+    """
+    undo: list[tuple[str, Path, Path | None]] = []
+
+    def present(path: Path) -> bool:
+        return path.exists() or path.is_symlink()
+
+    def make_parents(directory: Path) -> None:
+        missing: list[Path] = []
+        current = directory
+        while not current.exists() and current != current.parent:
+            missing.append(current)
+            current = current.parent
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        finally:
+            for created in reversed(missing):
+                if created.is_dir():
+                    undo.append(("directory", created, None))
+
+    def set_aside(target: Path) -> None:
+        try:
+            relative = target.relative_to(root)
+        except ValueError:
+            relative = Path(target.name)
+        saved = previous / str(len(undo)) / relative
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.replace(target, saved)
+        finally:
+            if present(saved):
+                undo.append(("saved", target, saved))
+
+    def install(incoming: Path, target: Path) -> None:
+        make_parents(target.parent)
+        try:
+            os.replace(incoming, target)
+        finally:
+            if not present(incoming) and present(target):
+                undo.append(("installed", target, incoming))
+
+    def remove_file(target: Path) -> None:
+        if target.is_dir() and not target.is_symlink():
+            target.unlink()  # preserve the original error for a file path occupied by a directory
+        set_aside(target)
+
+    try:
+        for source in sources:
+            if source.endswith("/"):
+                target = root / source.rstrip("/")
+                incoming = staging / source.rstrip("/")
+                if target.exists():
+                    if target.is_symlink() or not target.is_dir():
+                        shutil.rmtree(target)  # preserve the original error; never removes a non-directory
+                    else:
+                        set_aside(target)
+                if incoming.exists():
+                    install(incoming, target)
+            elif source.endswith("/*"):
+                base = root / source[:-2]
+                for old in (sorted(p for p in base.glob("*") if p.is_file()) if base.exists() else []):
+                    remove_file(old)
+                incoming = staging / source[:-2]
+                if incoming.exists():
+                    make_parents(base)
+                    for f in sorted(p for p in incoming.glob("*") if p.is_file()):
+                        install(f, base / f.name)
+            else:
+                incoming = staging / source
+                target = root / source
+                if target.exists():
+                    remove_file(target)
+                if incoming.exists():
+                    install(incoming, target)
+    except BaseException as exc:
+        failures: list[str] = []
+        for kind, target, other in reversed(undo):
+            try:
+                if kind == "installed":
+                    assert other is not None
+                    other.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(target, other)
+                elif kind == "saved":
+                    assert other is not None
+                    if present(target):
+                        raise OSError(f"{target} is still occupied")
+                    os.replace(other, target)
+                elif kind == "directory":
+                    target.rmdir()
+            except BaseException as rollback_exc:
+                failures.append(f"{target}: {rollback_exc}")
+        if failures:
+            safety_note = f"; safety backup: {safety}" if safety is not None else ""
+            saved_note = f"; previous state kept in {previous}" if previous.exists() else ""
+            raise _RollbackIncomplete(
+                f"restore failed while installing the archive: {exc}; rollback incomplete "
+                f"({'; '.join(failures)}){saved_note}{safety_note}"
+            ) from exc
+        shutil.rmtree(previous, ignore_errors=True)
+        if not isinstance(exc, Exception):
+            raise
+        safety_note = f"; safety backup: {safety}" if safety is not None else ""
+        raise BackupError(
+            f"restore failed while installing the archive: {exc}; previous paper state restored{safety_note}"
+        ) from exc
+
+
 def restore_backup(
     archive: str | Path,
     root: str | Path = ".",
@@ -215,6 +338,10 @@ def restore_backup(
     (for example a ``pre-restore-*`` safety copy of another account) is visible
     at the moment it happens. The comparison never blocks a restore: replacing
     the current state with an older or different one can be intended.
+
+    The previous state stays in a hidden sibling folder until every source has
+    been installed. If installing any source fails, that previous state is
+    restored; if the rollback itself fails, the folder is kept for recovery.
     """
     root = Path(root)
     manifest = verify_backup(archive)
@@ -238,7 +365,10 @@ def restore_backup(
         safety, _ = create_backup(target_dir / f"pre-restore-{stamp}-{uuid.uuid4().hex[:6]}.tar.gz",
                                   sources=sources, root=root)
 
-    staging = root / f".paper-restore-{uuid.uuid4().hex}"
+    restore_id = uuid.uuid4().hex
+    staging = root / f".paper-restore-{restore_id}"
+    previous_dir = root / f".paper-restore-previous-{restore_id}"
+    keep_previous = False
     staging.mkdir(parents=True)
     try:
         with tarfile.open(archive, "r:gz") as tar:
@@ -253,35 +383,14 @@ def restore_backup(
             if _sha256(staging / name) != meta["sha256"]:
                 raise BackupError(f"hash mismatch after extraction for {name!r}; nothing was changed")
 
-        # Swap into place: whole directories for "dir/" sources, top-level files for "dir/*".
-        for source in sources:
-            if source.endswith("/"):
-                target = root / source.rstrip("/")
-                incoming = staging / source.rstrip("/")
-                if target.exists():
-                    shutil.rmtree(target)
-                if incoming.exists():
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(incoming, target)
-            elif source.endswith("/*"):
-                base = root / source[:-2]
-                for old in (sorted(p for p in base.glob("*") if p.is_file()) if base.exists() else []):
-                    old.unlink()
-                incoming = staging / source[:-2]
-                if incoming.exists():
-                    base.mkdir(parents=True, exist_ok=True)
-                    for f in sorted(p for p in incoming.glob("*") if p.is_file()):
-                        os.replace(f, base / f.name)
-            else:
-                incoming = staging / source
-                target = root / source
-                if target.exists():
-                    target.unlink()
-                if incoming.exists():
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(incoming, target)
+        _swap_restored_state(root, staging, previous_dir, sources, safety)
+    except _RollbackIncomplete:
+        keep_previous = True  # it still holds state that could not be moved back
+        raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+        if not keep_previous:
+            shutil.rmtree(previous_dir, ignore_errors=True)
     return {"restored_files": len(manifest["files"]), "created_at": manifest.get("created_at"),
             "git_commit": manifest.get("git_commit"), "safety_backup": str(safety) if safety else None,
             "previous_state_comparison": previous}

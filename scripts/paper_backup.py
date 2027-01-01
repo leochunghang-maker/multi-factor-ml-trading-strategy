@@ -18,6 +18,7 @@ data/paper/, results/simulation/ and backups/paper/ (default: the current
 directory). Tests pass a temporary directory so they never touch the checkout.
 
 Covers results/paper/, data/paper/ and the top-level results/simulation/ broker state.
+If installing a restored archive fails, the previous paper state is put back automatically.
 """
 
 from __future__ import annotations
